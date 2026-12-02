@@ -58,7 +58,19 @@ static void command_rule(cb_key_state *s, cb_held_key *held, uint16_t key, unsig
             held->suppress = 1;
             return;
         }
-        if (!shift && key == CB_MAC_C) { set_special(held, CB_MAC_INSERT, CB_MOD_CONTROL); return; }
+        if (!shift && key == CB_MAC_C) {
+            /* 终端（及未知）用 Ctrl+Insert，不会中断正在运行的命令；其它程序用 Ctrl+C。 */
+            if (s->clipboard_mode == CB_CLIP_STANDARD) set_special(held, CB_MAC_C, CB_MOD_CONTROL);
+            else set_special(held, CB_MAC_INSERT, CB_MOD_CONTROL);
+            return;
+        }
+        if (!shift && key == CB_MAC_X) {
+            /* 只有明确是终端时才用 Shift+Delete；未知时保持 Ctrl+X，
+             * 避免在资源管理器里变成「永久删除」。 */
+            if (s->clipboard_mode == CB_CLIP_TERMINAL) set_special(held, CB_MAC_FWD_DELETE, CB_MOD_SHIFT);
+            else set_special(held, CB_MAC_X, CB_MOD_CONTROL);
+            return;
+        }
         if (shift && key == CB_MAC_Z) {
             set_special(held, s->redo_shift_z ? CB_MAC_Z : CB_MAC_Y,
                 CB_MOD_CONTROL | (s->redo_shift_z ? CB_MOD_SHIFT : 0));

@@ -120,6 +120,26 @@ int main(void) {
         assert(emitted_keys[2] == CB_MAC_INSERT && emitted_types[2] == kCGEventKeyUp);
         input(kCGEventFlagsChanged, 55, 0);
         assert(emitted == 4); // 松开 Command 不再发送迟到的 Alt。
+        /* Windows 前台是普通程序时，⌘C → Ctrl+C，⌘V → Ctrl+V。 */
+        cb_keyboard_set_windows_terminal(0);
+        emitted = 0;
+        input(kCGEventFlagsChanged, 55, kCGEventFlagMaskCommand);
+        input(kCGEventKeyDown, CB_MAC_C, kCGEventFlagMaskCommand);
+        input(kCGEventKeyUp, CB_MAC_C, kCGEventFlagMaskCommand);
+        assert(emitted == 4 && emitted_keys[1] == CB_MAC_C && emitted_flags[1] == kCGEventFlagMaskControl);
+        input(kCGEventKeyDown, CB_MAC_V, kCGEventFlagMaskCommand);
+        input(kCGEventKeyUp, CB_MAC_V, kCGEventFlagMaskCommand);
+        input(kCGEventFlagsChanged, 55, 0);
+        assert(cb_keyboard_take_paste() == 1);
+        cb_keyboard_finish_paste(1);
+        emitted = 0;
+        timer_callback(NULL, NULL);
+        assert(emitted == 4 && emitted_keys[0] == 59 && (emitted_flags[0] & kCGEventFlagMaskControl));
+        assert(emitted_keys[1] == CB_MAC_V && emitted_types[1] == kCGEventKeyDown);
+        assert(emitted_keys[3] == 59 && emitted_flags[3] == 0);
+        /* 回到未知状态（断线或旧版 Windows）后恢复 Insert 组合。 */
+        cb_keyboard_set_windows_terminal(-1);
+        assert(clipboard_mode() == CB_CLIP_UNKNOWN);
         emitted = 0;
         input(kCGEventFlagsChanged, 55, kCGEventFlagMaskCommand);
         input(kCGEventKeyDown, CB_MAC_A, kCGEventFlagMaskCommand);

@@ -159,6 +159,26 @@ int main(void)
     assert(r.key == CB_MAC_RIGHT && r.before == (CB_MOD_COMMAND | CB_MOD_CONTROL));
     r = tap(&s, CB_MAC_DOWN, CB_MOD_CONTROL, NULL);
     assert(r.key == CB_MAC_DOWN && r.before == CB_MOD_CONTROL);
+    /* 复制剪切按 Windows 前台类别选择组合。 */
+    cb_key_reset(&s, 0);
+    s.clipboard_mode = CB_CLIP_UNKNOWN;
+    r = tap(&s, CB_MAC_C, CB_MOD_COMMAND, NULL);
+    assert(r.key == CB_MAC_INSERT && r.before == CB_MOD_CONTROL);
+    r = tap(&s, CB_MAC_X, CB_MOD_COMMAND, NULL);
+    assert(r.key == CB_MAC_X && r.before == CB_MOD_CONTROL); /* 未知时不用 Shift+Delete */
+    s.clipboard_mode = CB_CLIP_TERMINAL;
+    r = tap(&s, CB_MAC_C, CB_MOD_COMMAND, NULL);
+    assert(r.key == CB_MAC_INSERT && r.before == CB_MOD_CONTROL);
+    r = tap(&s, CB_MAC_X, CB_MOD_COMMAND, NULL);
+    assert(r.key == CB_MAC_FWD_DELETE && r.before == CB_MOD_SHIFT);
+    s.clipboard_mode = CB_CLIP_STANDARD;
+    r = tap(&s, CB_MAC_C, CB_MOD_COMMAND, NULL);
+    assert(r.key == CB_MAC_C && r.before == CB_MOD_CONTROL);
+    r = tap(&s, CB_MAC_X, CB_MOD_COMMAND, NULL);
+    assert(r.key == CB_MAC_X && r.before == CB_MOD_CONTROL);
+    r = cb_key_process(&s, CB_KEY_DOWN, CB_MAC_V, CB_MOD_COMMAND);
+    assert(r.suppress && r.paste_request); /* 粘贴组合在执行时按前台类别决定 */
+    cb_key_process(&s, CB_KEY_UP, CB_MAC_V, CB_MOD_COMMAND);
     puts("Keyboard mapping tests passed");
     return 0;
 }

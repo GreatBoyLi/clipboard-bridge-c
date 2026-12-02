@@ -26,6 +26,13 @@ enum {
 };
 /* Command 在一次按住期间的用途：未决定 / 普通 Ctrl 组合 / ⌘Tab 窗口切换（Alt）。 */
 enum { CB_CMD_IDLE = 0, CB_CMD_USED = 1, CB_CMD_ALT = 2 };
+/*
+ * 复制粘贴组合，取决于 Windows 前台程序：
+ *   UNKNOWN（旧版 Windows / 尚未上报）：⌘C=Ctrl+Insert，⌘V=Shift+Insert，⌘X=Ctrl+X；
+ *   TERMINAL：⌘C=Ctrl+Insert，⌘V=Shift+Insert，⌘X=Shift+Delete；
+ *   STANDARD：⌘C=Ctrl+C，⌘V=Ctrl+V，⌘X=Ctrl+X。
+ */
+enum { CB_CLIP_UNKNOWN = 0, CB_CLIP_TERMINAL = 1, CB_CLIP_STANDARD = 2 };
 #define CB_KEY_COUNT 128
 typedef struct {
     unsigned char down, special, suppress, macro;
@@ -39,6 +46,8 @@ typedef struct {
     /* Command 不单独发送；Option 暂存，确认用于普通组合后才发送 Win。 */
     int command_mode;
     int option_used, option_win;
+    /* 由平台层在每次处理按键前设置为当前 Windows 前台类别（CB_CLIP_*）。 */
+    int clipboard_mode;
 } cb_key_state;
 typedef struct {
     uint16_t key;

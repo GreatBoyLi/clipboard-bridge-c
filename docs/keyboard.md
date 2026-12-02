@@ -39,8 +39,7 @@ bash scripts/build_mac.sh
 
 | Mac 按键 | Windows 效果 |
 | --- | --- |
-| ⌘C | Ctrl+Insert（复制，终端里不会中断程序） |
-| ⌘V | Shift+Insert（粘贴，先等 Mac 新复制的内容同步完成） |
+| ⌘C / ⌘X / ⌘V | 按 Windows 前台程序自动选择，见下方「复制、剪切、粘贴」 |
 | ⇧⌘Z | Ctrl+Y（重做） |
 | ⌘Tab / ⇧⌘Tab | Alt+Tab；按住 ⌘ 期间方向键也随 Alt 发送，可在切换栏中选择 |
 | ⌘Q | Alt+F4（关闭当前程序） |
@@ -67,6 +66,21 @@ bash scripts/build_mac.sh
 | ⌃↑ | Win+Tab（任务视图） |
 | ⌃← / ⌃→ | Win+Ctrl+← / →（切换虚拟桌面） |
 | ⌥ + 其它键 | Win + 该键，例如 ⌥E 打开资源管理器 |
+
+### 复制、剪切、粘贴
+
+Windows 端监听前台窗口，一切换就告诉 Mac 当前是不是终端类程序，Mac 据此选择组合（按键仍经 Moonlight 发送，打字和粘贴顺序不会乱）：
+
+| Windows 前台 | ⌘C | ⌘X | ⌘V |
+| --- | --- | --- | --- |
+| 终端类 | Ctrl+Insert | Shift+Delete | Shift+Insert |
+| 其它程序 | Ctrl+C | Ctrl+X | Ctrl+V |
+| 尚未判断 / 旧版 Windows | Ctrl+Insert | Ctrl+X | Shift+Insert |
+
+- 终端类默认包括：Windows Terminal、cmd、PowerShell、WSL、Git Bash、MobaXterm、Xshell、PuTTY 等终端，以及 VS Code、Cursor、PyCharm、IntelliJ IDEA 等 VS Code / JetBrains 系编辑器。
+- 可在 Windows 的 `%LOCALAPPDATA%\ClipboardBridge\terminal-apps.txt` 增删（首次连接时自动生成模板；每行一个程序名，`!程序名` 表示移除内置项；重启同步程序后生效）。
+- 以管理员身份运行的窗口无法读取程序名，按终端类处理。
+- ⌘V 仍会先等 Mac 新复制的内容同步完成再粘贴；`Control+C` 始终是真正的 Ctrl+C，可用来中断终端里的程序。
 
 ### 留给 Mac 处理（不发给 Windows）
 

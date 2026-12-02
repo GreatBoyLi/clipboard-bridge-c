@@ -39,6 +39,8 @@ cl /nologo /std:c11 /utf-8 /W4 /WX /O2 /MT ^
   ..\src\platform_windows.c ^
   ..\src\scroll_windows.c ^
   ..\src\caps_windows.c ^
+  ..\src\terminal_apps.c ^
+  ..\src\foreground_windows.c ^
   ..\src\main.c ^
   /Fe:clipboard-bridge.exe ^
   /link ws2_32.lib user32.lib bcrypt.lib ole32.lib windowscodecs.lib gdi32.lib shell32.lib
@@ -157,6 +159,13 @@ cl /nologo /std:c11 /utf-8 /W4 /WX /O2 /MT ^
   /I..\src ..\tests\test_scroll_engine.c /Fe:test_scroll_engine.exe
 if errorlevel 1 goto failed
 test_scroll_engine.exe
+if errorlevel 1 goto failed
+
+REM Terminal program list used to choose Cmd+C/X/V key combinations.
+cl /nologo /std:c11 /utf-8 /W4 /WX /O2 /MT /D_CRT_SECURE_NO_WARNINGS ^
+  /I..\src ..\src\terminal_apps.c ..\tests\test_terminal_apps.c /Fe:test_terminal_apps.exe
+if errorlevel 1 goto failed
+test_terminal_apps.exe
 if errorlevel 1 goto failed
 
 REM Run tests that do not access the real clipboard.

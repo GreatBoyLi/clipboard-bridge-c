@@ -28,6 +28,7 @@
 #include "files.h"
 #include "desktop_control.h"
 #include "caps_action.h"
+#include "foreground.h"
 #ifdef _WIN32
 #include "caps_remote.h"
 #endif
@@ -511,6 +512,9 @@ static void run_session(cb_socket connection)
     uint64_t scroll_udp_probe_at = 0;
     cb_socket scroll_udp_sock = CB_INVALID;
     unsigned char scroll_udp_token[CB_SCROLL_TOKEN_SIZE] = {0};
+    /* Windows：Mac 请求后上报前台是否为终端类程序；-1 表示尚未上报。 */
+    int foreground_requested = 0;
+    int foreground_last = -1;
 
     uint32_t outgoing_sequence = 0;
     uint32_t incoming_sequence = 0;
@@ -548,6 +552,10 @@ static void run_session(cb_socket connection)
         if (send_frame(connection, CB_SMOOTH_SCROLL_CAPS, 0, caps_body, sizeof(caps_body)) != 0)
             goto session_done;
     }
+    /* Mac：请求 Windows 上报前台程序类别，用于选择复制粘贴组合；旧版 Windows 会忽略。 */
+    cb_keyboard_set_windows_terminal(-1);
+    if (cb_keyboard_foreground_enabled() &&
+        send_frame(connection, CB_FOREGROUND_HELLO, 0, NULL, 0) != 0) goto session_done;
     puts("Connected and authenticated. Clipboard synchronization active.");
 
     while (!should_stop()) {
@@ -778,9 +786,24 @@ static void run_session(cb_socket connection)
                 last_sent = cb_net_now();
                 break;
 
-            case CB_SCROLL_CAPS:
+            case CB_FOREGROUND_HELLO: /* 编号与旧版 CB_SCROLL_CAPS 相同 */
+#ifdef _WIN32
+                /* Mac 请求上报前台程序类别：从下一轮开始上报，首次立即发送当前状态。 */
+                cb_foreground_init();
+                foreground_requested = 1;
+                foreground_last = -1;
+#endif
+                break;
             case CB_SCROLL_LINES:
                 /* 旧版系统行数控制已由 120Hz 平滑滚动引擎替代；忽略旧消息以防误断开。 */
+                break;
+            case CB_FOREGROUND_KIND:
+#ifdef __APPLE__
+                if (data[0] > 1) valid = 0;
+                else cb_keyboard_set_windows_terminal(data[0]);
+#else
+                valid = 0;
+#endif
                 break;
             case CB_SMOOTH_SCROLL_CAPS:
 #ifdef __APPLE__
@@ -876,6 +899,16 @@ static void run_session(cb_socket connection)
         if(scroll_enabled && cb_scroll_take_udp_confirmed()) {
             if(send_frame(connection,CB_SMOOTH_SCROLL_UDP_OK,0,NULL,0)!=0) break;
             last_sent=cb_net_now();
+        }
+        /* Windows：前台程序类别变化时立即通知 Mac（每轮主循环检查一次，最长约 100ms）。 */
+        if(foreground_requested) {
+            int kind = cb_foreground_is_terminal();
+            if(kind != foreground_last) {
+                unsigned char body = (unsigned char)kind;
+                if(send_frame(connection,CB_FOREGROUND_KIND,0,&body,1)!=0) break;
+                foreground_last = kind;
+                last_sent = cb_net_now();
+            }
         }
         /* UDP 探测最多重发 3 次；收到确认前和可靠 STOP 事件自动走 TCP_NODELAY。 */
         if(scroll_peer_ready) {
@@ -1040,6 +1073,7 @@ static void run_session(cb_socket connection)
 session_done:
     cb_keyboard_caps_ready(0);
     cb_keyboard_scroll_ready(0);
+    cb_keyboard_set_windows_terminal(-1);
     cb_keyboard_scroll_udp_set(-1, NULL, 0);
     if (scroll_udp_sock != CB_INVALID) {
         cb_net_close(scroll_udp_sock);

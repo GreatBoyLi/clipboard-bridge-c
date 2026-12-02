@@ -8,6 +8,7 @@ clang "${flags[@]}" src/protocol.c tests/test_protocol.c -o build/test_protocol
 clang "${flags[@]}" src/net.c tests/test_net.c -o build/test_net
 clang "${flags[@]}" src/keyboard_map.c tests/test_keyboard_map.c -o build/test_keyboard_map
 clang "${flags[@]}" src/mac_hotkeys.c tests/test_mac_hotkeys.c -o build/test_mac_hotkeys
+clang "${flags[@]}" src/terminal_apps.c tests/test_terminal_apps.c -o build/test_terminal_apps
 clang "${flags[@]}" src/protocol.c src/content.c src/files.c src/net.c tests/test_paste_gate.c -o build/test_paste_gate
 # 使用模拟系统焦点，不创建真实键盘监听或改变用户的前台应用。
 clang "${flags[@]}" -fobjc-arc -framework AppKit -framework ApplicationServices -framework IOKit -pthread \
@@ -16,6 +17,7 @@ clang "${flags[@]}" -fobjc-arc -framework AppKit -framework ApplicationServices 
 ./build/test_net
 ./build/test_keyboard_map
 ./build/test_mac_hotkeys
+./build/test_terminal_apps
 ./build/test_paste_gate
 
 ./build/test_keyboard_focus

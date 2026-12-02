@@ -23,6 +23,10 @@ int cb_keyboard_wake_fd(void);
 void cb_keyboard_wake_drain(void);
 /* 等所有待发送文字均已确认后才执行；无待同步文字时直接使用 Windows 剪贴板。 */
 void cb_keyboard_finish_paste(int success);
+/* 键盘映射已启用时返回 1，此时请求 Windows 上报前台程序类别。 */
+int cb_keyboard_foreground_enabled(void);
+/* Windows 前台：1=终端类，0=其它，-1=未知（旧版 Windows 或尚未上报，按终端处理）。 */
+void cb_keyboard_set_windows_terminal(int kind);
 #else
 /* Windows 沿用 Moonlight 的键盘输入，不需要新增注入模块。 */
 static inline int cb_keyboard_init(int redo_shift_z) { (void)redo_shift_z; return -1; }
@@ -40,5 +44,7 @@ static inline int cb_keyboard_scroll_take(cb_scroll_event *out) { (void)out; ret
 static inline int cb_keyboard_wake_fd(void) { return -1; }
 static inline void cb_keyboard_wake_drain(void) { }
 static inline void cb_keyboard_finish_paste(int success) { (void)success; }
+static inline int cb_keyboard_foreground_enabled(void) { return 0; }
+static inline void cb_keyboard_set_windows_terminal(int kind) { (void)kind; }
 #endif
 #endif

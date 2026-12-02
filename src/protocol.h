@@ -76,8 +76,15 @@ enum {
     CB_FILES_END = 18, /* 每文件 4 字节 CRC32；发布剪贴板后才 ACK */
     CB_SMOOTH_SCROLL_CAPS = 19, /* seq=0，12 字节：8 字节 UDP token + 2 字节端口 + 标志 + 保留 */
     CB_SMOOTH_SCROLL_EVENT = 20, /* seq=0，12 字节：TCP 回退平滑滚动事件 */
-    CB_SMOOTH_SCROLL_UDP_OK = 21 /* seq=0，空正文：Windows 已收到有效 UDP 探测 */
+    CB_SMOOTH_SCROLL_UDP_OK = 21, /* seq=0，空正文：Windows 已收到有效 UDP 探测 */
+    CB_FOREGROUND_KIND = 22 /* seq=0，一字节：Windows 前台 1=终端类，0=其它；仅在 Mac 发出 HELLO 后发送 */
 };
+
+/*
+ * Mac 请求 Windows 上报前台程序类别。沿用已停用的 CB_SCROLL_CAPS 编号：
+ * 两端此前的版本都会静默忽略该消息，新旧版本混用时不会断开连接。
+ */
+#define CB_FOREGROUND_HELLO CB_SCROLL_CAPS
 
 /*
  * 程序内部使用的消息头。

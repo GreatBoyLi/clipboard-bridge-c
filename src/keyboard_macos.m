@@ -45,6 +45,8 @@ static int context_active, wait_neutral;
 static int cmd_tab_windows = 1;
 static int mac_cmd_tab_active;
 static pid_t previous_mac_pid;
+/* Windows 前台类别：1=终端类，0=其它，-1=未知；网络主线程写入、事件线程读取，受 mutex 保护。 */
+static int windows_terminal = -1;
 /* 在 Moonlight 里按下时交给 Mac 处理的快捷键（内置默认 + 配置文件）。 */
 static cb_mac_hotkeys mac_hotkeys;
 static int caps_enabled, caps_peer_ready;
@@ -77,6 +79,15 @@ static void wake_main_loop(void)
         ssize_t ignored = write(fd, &byte, 1);
         (void)ignored;
     }
+}
+
+/* 当前 Windows 前台类别对应的复制粘贴组合（CB_CLIP_*）。 */
+static int clipboard_mode(void)
+{
+    pthread_mutex_lock(&mutex);
+    int kind = windows_terminal;
+    pthread_mutex_unlock(&mutex);
+    return kind == 1 ? CB_CLIP_TERMINAL : kind == 0 ? CB_CLIP_STANDARD : CB_CLIP_UNKNOWN;
 }
 
 static unsigned physical_mods(CGEventFlags flags)
@@ -758,6 +769,7 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
         unsigned physical = physical_mods(flags);
         unsigned short key = (unsigned short)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
         int capture_caps = caps_capture();
+        state.clipboard_mode = clipboard_mode();
         /* 实际计时来自 HID。吞掉系统锁定事件，避免又转发一次 Caps。 */
         if (capture_caps && key == 57) return NULL;
         if (capture_caps && (physical || type == kCGEventKeyDown)) cb_caps_cancel(&caps_hold);
@@ -915,11 +927,19 @@ static void timer_callback(CFRunLoopTimerRef timer, void *user)
     if (phase == 3 || phase == 4) paste_phase = 0;
     pthread_mutex_unlock(&mutex);
     if (phase != 3 || !valid || wait_neutral) return;
-    if (debug_enabled) fprintf(stderr, "[keyboard] paste ready; posting Shift+Insert using Windows clipboard\n");
-    /* 无待同步文字，或所有待同步文字均已确认：使用 Windows 当前剪贴板。 */
-    sync_mods(NULL, CB_MOD_SHIFT, 0);
-    post_key(NULL, CB_MAC_INSERT, 1, CB_MOD_SHIFT);
-    post_key(NULL, CB_MAC_INSERT, 0, CB_MOD_SHIFT);
+    /* 无待同步文字，或所有待同步文字均已确认：使用 Windows 当前剪贴板。
+     * 终端类（及未知）用 Shift+Insert，其它程序用 Ctrl+V。 */
+    if (clipboard_mode() == CB_CLIP_STANDARD) {
+        if (debug_enabled) fprintf(stderr, "[keyboard] paste ready; posting Ctrl+V using Windows clipboard\n");
+        sync_mods(NULL, CB_MOD_CONTROL, 0);
+        post_key(NULL, CB_MAC_V, 1, CB_MOD_CONTROL);
+        post_key(NULL, CB_MAC_V, 0, CB_MOD_CONTROL);
+    } else {
+        if (debug_enabled) fprintf(stderr, "[keyboard] paste ready; posting Shift+Insert using Windows clipboard\n");
+        sync_mods(NULL, CB_MOD_SHIFT, 0);
+        post_key(NULL, CB_MAC_INSERT, 1, CB_MOD_SHIFT);
+        post_key(NULL, CB_MAC_INSERT, 0, CB_MOD_SHIFT);
+    }
     sync_mods(NULL, cb_key_desired_mods(&state), 0);
 }
 
@@ -1204,4 +1224,17 @@ void cb_keyboard_finish_paste(int success)
     pthread_mutex_lock(&mutex);
     if (paste_phase == 2) paste_phase = success ? 3 : 4;
     pthread_mutex_unlock(&mutex);
+}
+int cb_keyboard_foreground_enabled(void)
+{
+    return running;
+}
+void cb_keyboard_set_windows_terminal(int kind)
+{
+    pthread_mutex_lock(&mutex);
+    windows_terminal = (kind == 0 || kind == 1) ? kind : -1;
+    pthread_mutex_unlock(&mutex);
+    if (debug_enabled)
+        fprintf(stderr, "[keyboard] Windows foreground: %s\n",
+            kind == 1 ? "terminal" : kind == 0 ? "standard" : "unknown");
 }

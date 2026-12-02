@@ -142,6 +142,14 @@ int main(void)
     original=(cb_header){CB_SMOOTH_SCROLL_UDP_OK,0,0};
     cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)==0);
     original.length=1;cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)<0);
+    /* 前台程序类别：一字节、零序号；HELLO 沿用旧编号，空正文。 */
+    original=(cb_header){CB_FOREGROUND_KIND,0,1};
+    cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)==0);
+    original.length=2;cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)<0);
+    original=(cb_header){CB_FOREGROUND_KIND,1,1};
+    cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)<0);
+    original=(cb_header){CB_FOREGROUND_HELLO,0,0};
+    cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)==0);
     /* 新文件消息边界：拒绝空块、过大清单、零序号和损坏校验长度。 */
     original=(cb_header){CB_FILES_BEGIN,1,4};
     cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)==0);
