@@ -277,9 +277,10 @@ static void queue_touch_navigation(unsigned short key, pid_t pid)
 
 #ifndef cb_activate_mac_app
 #ifdef NSRunningApplication
-static void cb_activate_mac_app(pid_t moonlight_pid, pid_t preferred_pid)
+static void cb_activate_mac_app(pid_t moonlight_pid, int reverse, pid_t preferred_pid)
 {
     (void)moonlight_pid;
+    (void)reverse;
     (void)preferred_pid;
 }
 #else
@@ -297,14 +298,60 @@ static int try_activate_mac_pid(pid_t pid, pid_t exclude_pid)
 #pragma clang diagnostic pop
 }
 
+static void post_system_key(CGKeyCode key, int down, CGEventFlags flags, int is_flags_changed)
+{
+    CGEventRef ev = CGEventCreateKeyboardEvent(NULL, key, down != 0);
+    if (!ev) return;
+    if (is_flags_changed) CGEventSetType(ev, kCGEventFlagsChanged);
+    CGEventSetFlags(ev, flags);
+    CGEventSetIntegerValueField(ev, kCGEventSourceUserData, CB_SYNTHETIC_KEY_TAG);
+    CGEventPost(kCGHIDEventTap, ev);
+    CFRelease(ev);
+}
+
 /*
- * Moonlight 开启「捕获系统快捷键」时会拦截系统级 Command+Tab（这是 Option->Win 转发必需的）。
- * 因此切回 Mac 窗口时，直接激活上一个常规 Mac 应用，使 Moonlight 立刻让出前台与快捷键捕获。
+ * Moonlight 开启「捕获系统快捷键」时会锁定 Command+Tab（这是 Option->Win 转发必需的）。
+ * 切回 Mac 模式时：先将焦点让给无窗口的 Clipboard Bridge 菜单栏应用，使 Moonlight
+ * 立刻释放快捷键锁而不切走画面，再补发 Command+Tab 唤起 macOS 原生应用切换栏；
+ * 若处于纯 CLI 模式无法让出焦点，则回退为直接激活上一个 Mac 应用。
  */
-static void cb_activate_mac_app(pid_t moonlight_pid, pid_t preferred_pid)
+static void cb_activate_mac_app(pid_t moonlight_pid, int reverse, pid_t preferred_pid)
 {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         @autoreleasepool {
+            int yielded = 0;
+            NSArray<NSRunningApplication *> *helpers =
+                [NSRunningApplication runningApplicationsWithBundleIdentifier:@"net.greatboyli.clipboardbridge"];
+            if (helpers.count > 0) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                [helpers.firstObject activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+                for (int i = 0; i < 16; ++i) {
+                    if (foreground_moonlight() == 0) {
+                        yielded = 1;
+                        break;
+                    }
+                    usleep(5000);
+                }
+            }
+            if (yielded) {
+                /* 留出约 15ms 给 Moonlight 完成 resignActive 并解除快捷键捕获。 */
+                usleep(15000);
+                CGEventFlags tab_flags = kCGEventFlagMaskCommand |
+                    (reverse ? kCGEventFlagMaskShift : 0);
+                int cmd_still_down = (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) &
+                    kCGEventFlagMaskCommand) != 0;
+                post_system_key(55, 1, tab_flags, 1);
+                post_system_key(CB_MAC_TAB, 1, tab_flags, 0);
+                post_system_key(CB_MAC_TAB, 0, tab_flags, 0);
+                if (!cmd_still_down) {
+                    /* 极快轻点在让出焦点期间已松开 Command：补发松开避免切换栏滞留屏幕。 */
+                    usleep(10000);
+                    post_system_key(55, 0, 0, 1);
+                }
+                return;
+            }
             if (try_activate_mac_pid(preferred_pid, moonlight_pid)) return;
             CFArrayRef windows = CGWindowListCopyWindowInfo(
                 kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
@@ -614,14 +661,14 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
             state.held[CB_MAC_TAB] = (cb_held_key){1, 0, 1, CB_MAC_TAB, 0};
             return NULL;
         }
-        /* 关闭 Windows 切换模式时，直接激活上一个 Mac 应用（即使 Moonlight 开启了捕获系统快捷键也能切出）。 */
+        /* 关闭 Windows 切换模式时，让 Moonlight 让出前台锁并唤起 macOS 原生应用切换栏。 */
         if (!cmd_tab_windows && type == kCGEventKeyDown && key == CB_MAC_TAB &&
             (physical == CB_MOD_COMMAND || physical == (CB_MOD_COMMAND | CB_MOD_SHIFT))) {
             state.command_used = 1;
             state.command_alt = 0;
             sync_mods(proxy, 0, 0);
             mac_cmd_tab_active = 1;
-            cb_activate_mac_app(target_pid, previous_mac_pid);
+            cb_activate_mac_app(target_pid, (physical & CB_MOD_SHIFT) != 0, previous_mac_pid);
             return NULL;
         }
         int kind = type == kCGEventFlagsChanged ? CB_KEY_FLAGS :

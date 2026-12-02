@@ -48,7 +48,7 @@ bash scripts/build_mac.sh
 ### Command+Tab 切换 Windows / Mac 窗口
 
 - 在 Mac 菜单栏勾选 **「Command+Tab 切换 Windows 窗口（⌃⌥Tab）」**（或 CLI 设 `CB_CMD_TAB_WIN=1`，默认开启）时，在 Moonlight 中按 `Command+Tab`（及 `Command+Shift+Tab`）映射为 Windows 的 `Alt+Tab`；
-- 取消勾选（或 `CB_CMD_TAB_WIN=0`）时，在 Moonlight 中按 `Command+Tab` / `Command+Shift+Tab` 会直接切回上一个 Mac 应用（即使 Moonlight 开启着「捕获系统快捷键」也能丝滑切出，且切出后继续按住 `Command` 按 `Tab` 会由 macOS 原生应用切换栏接管）；其他快捷键（如 `⌘C/⌘V`、`Option+E`、滚动）照常作用于 Windows；
+- 取消勾选（或 `CB_CMD_TAB_WIN=0`）时，在 Moonlight 中按 `Command+Tab` / `Command+Shift+Tab` 会先让 Moonlight 释放快捷键锁（不切走画面）并直接唤起 **macOS 原生应用切换栏**，可按住 `Command` 继续连按 `Tab` / 方向键挑选任意 Mac 应用，松开 `Command` 完成切换（纯 CLI 模式下回退为直接切回上一个 Mac 应用）；其他快捷键（如 `⌘C/⌘V`、`Option+E`、滚动）照常作用于 Windows；
 - 在 Moonlight 中可随时按 **`Control + Option + Tab`**（`⌃⌥Tab`）实时切换两种模式，无需断开重连，菜单栏勾选状态会自动同步。
 - **Moonlight 设置请保持「捕获系统快捷键（Capture system keyboard shortcuts）」开启（Always 或 In Fullscreen）**，确保 `Option` → Windows `Win` 键转发始终正常。
 

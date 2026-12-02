@@ -53,11 +53,12 @@ static void record_event(CGEventRef event) {
     emitted_flags[emitted] = flags;
     emitted_types[emitted++] = CGEventGetType(event);
 }
-static int pid_posts, mac_switches;
+static int pid_posts, mac_switches, last_switched_reverse;
 static pid_t last_switched_from, last_switched_to;
-static void test_activate_mac(pid_t moonlight_pid, pid_t preferred_pid) {
+static void test_activate_mac(pid_t moonlight_pid, int reverse, pid_t preferred_pid) {
     ++mac_switches;
     last_switched_from = moonlight_pid;
+    last_switched_reverse = reverse;
     last_switched_to = preferred_pid;
 }
 #define cb_activate_mac_app test_activate_mac
@@ -187,7 +188,8 @@ int main(void) {
         input(kCGEventFlagsChanged, 55, kCGEventFlagMaskShift | kCGEventFlagMaskCommand);
         input(kCGEventKeyDown, CB_MAC_TAB, kCGEventFlagMaskShift | kCGEventFlagMaskCommand);
         assert(mac_cmd_tab_active == 1 && forwarded_mods == 0);
-        assert(mac_switches == 1 && last_switched_from == 200 && last_switched_to == 100);
+        assert(mac_switches == 1 && last_switched_from == 200 &&
+               last_switched_reverse == 1 && last_switched_to == 100);
         input(kCGEventKeyUp, CB_MAC_TAB, kCGEventFlagMaskCommand);
         input(kCGEventFlagsChanged, 55, 0);
         assert(mac_cmd_tab_active == 0 && !wait_neutral);
