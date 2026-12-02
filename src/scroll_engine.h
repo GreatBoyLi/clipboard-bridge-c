@@ -118,7 +118,7 @@ static inline int cb_scroll_decode_caps(
     uint8_t *flags
 )
 {
-    if (in[11] != 0 || (in[10] & (uint8_t)(~CB_SCROLL_CAP_SMOOTH)) != 0) {
+    if (in[11] != 0 || (in[10] & (0xffu ^ CB_SCROLL_CAP_SMOOTH)) != 0) {
         return -1;
     }
     memcpy(token, in, CB_SCROLL_TOKEN_SIZE);
@@ -151,7 +151,7 @@ static inline int cb_scroll_decode_event(
     if (in[9] != 0 || in[10] != 0 || in[11] != 0) {
         return -1;
     }
-    if ((in[8] & (uint8_t)(~CB_SCROLL_PHASE_VALID_MASK)) != 0) {
+    if ((in[8] & (0xffu ^ CB_SCROLL_PHASE_VALID_MASK)) != 0) {
         return -1;
     }
     int32_t dy = (int32_t)cb_scroll_get32(in);
