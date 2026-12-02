@@ -147,6 +147,70 @@ int main(void) {
         CGEventSetIntegerValueField(tagged, kCGEventSourceUserData, CB_SYNTHETIC_KEY_TAG);
         assert(key_callback((CGEventTapProxy)(uintptr_t)1, kCGEventKeyDown, tagged, NULL) == tagged);
         CFRelease(tagged);
+
+        /* Command+Tab 切换 Windows / macOS 模式及 Ctrl+Option+Tab 实时热键。 */
+        cmd_tab_windows = 1; mac_cmd_tab_active = 0; emitted = 0;
+        input(kCGEventFlagsChanged, 55, kCGEventFlagMaskCommand);
+        input(kCGEventKeyDown, CB_MAC_TAB, kCGEventFlagMaskCommand);
+        input(kCGEventKeyUp, CB_MAC_TAB, kCGEventFlagMaskCommand);
+        input(kCGEventFlagsChanged, 55, 0);
+        assert(emitted == 4);
+        assert(emitted_keys[0] == 58 && (emitted_flags[0] & kCGEventFlagMaskAlternate));
+        assert(emitted_keys[1] == CB_MAC_TAB && emitted_types[1] == kCGEventKeyDown);
+        assert(emitted_keys[2] == CB_MAC_TAB && emitted_types[2] == kCGEventKeyUp);
+        assert(emitted_keys[3] == 58 && emitted_flags[3] == 0);
+
+        /* 按 Ctrl+Option+Tab 热键切换到 macOS 原生模式，Tab 本身被吞掉不发给 Windows。 */
+        emitted = 0;
+        input(kCGEventFlagsChanged, 59, kCGEventFlagMaskControl);
+        input(kCGEventFlagsChanged, 58, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate);
+        input(kCGEventKeyDown, CB_MAC_TAB, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate);
+        input(kCGEventKeyUp, CB_MAC_TAB, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate);
+        input(kCGEventFlagsChanged, 58, kCGEventFlagMaskControl);
+        input(kCGEventFlagsChanged, 59, 0);
+        assert(cmd_tab_windows == 0);
+        for (int i = 0; i < emitted; ++i) assert(emitted_keys[i] != CB_MAC_TAB);
+
+        /* macOS 原生模式下：Command+Shift+Tab 先释放 Windows Shift，再完整放行直到 Command 松开。 */
+        emitted = 0;
+        input(kCGEventFlagsChanged, 56, kCGEventFlagMaskShift);
+        input(kCGEventFlagsChanged, 55, kCGEventFlagMaskShift | kCGEventFlagMaskCommand);
+        CGEventRef tab_down = CGEventCreateKeyboardEvent(event_source, CB_MAC_TAB, true);
+        CGEventSetFlags(tab_down, kCGEventFlagMaskShift | kCGEventFlagMaskCommand);
+        assert(key_callback((CGEventTapProxy)(uintptr_t)1, kCGEventKeyDown, tab_down, NULL) == tab_down);
+        CFRelease(tab_down);
+        assert(mac_cmd_tab_active == 1 && forwarded_mods == 0);
+        CGEventRef tab_up = CGEventCreateKeyboardEvent(event_source, CB_MAC_TAB, false);
+        CGEventSetFlags(tab_up, kCGEventFlagMaskCommand);
+        assert(key_callback((CGEventTapProxy)(uintptr_t)1, kCGEventKeyUp, tab_up, NULL) == tab_up);
+        CFRelease(tab_up);
+        CGEventRef cmd_up = CGEventCreateKeyboardEvent(event_source, 55, false);
+        CGEventSetType(cmd_up, kCGEventFlagsChanged);
+        CGEventSetFlags(cmd_up, 0);
+        assert(key_callback((CGEventTapProxy)(uintptr_t)1, kCGEventFlagsChanged, cmd_up, NULL) == cmd_up);
+        CFRelease(cmd_up);
+        assert(mac_cmd_tab_active == 0 && !wait_neutral);
+        /* 放行期间绝不向 Windows 补发 Alt 点击。 */
+        for (int i = 0; i < emitted; ++i) assert(!(emitted_flags[i] & kCGEventFlagMaskAlternate));
+
+        /* 其余快捷键（如 Command+C）照常映射给 Windows。 */
+        emitted = 0; reject_alt = 1;
+        input(kCGEventFlagsChanged, 55, kCGEventFlagMaskCommand);
+        input(kCGEventKeyDown, CB_MAC_C, kCGEventFlagMaskCommand);
+        input(kCGEventKeyUp, CB_MAC_C, kCGEventFlagMaskCommand);
+        input(kCGEventFlagsChanged, 55, 0);
+        assert(emitted == 4 && emitted_keys[1] == CB_MAC_INSERT);
+
+        /* 再次按 Ctrl+Option+Tab 切回 Windows 模式。 */
+        reject_alt = 0;
+        input(kCGEventFlagsChanged, 59, kCGEventFlagMaskControl);
+        input(kCGEventFlagsChanged, 58, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate);
+        input(kCGEventKeyDown, CB_MAC_TAB, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate);
+        input(kCGEventKeyUp, CB_MAC_TAB, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate);
+        input(kCGEventFlagsChanged, 58, kCGEventFlagMaskControl);
+        input(kCGEventFlagsChanged, 59, 0);
+        assert(cmd_tab_windows == 1);
+
         CFRelease(event_source); event_source = NULL;
         puts("Mac command event relay tests passed");
     }

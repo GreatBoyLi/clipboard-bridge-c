@@ -45,6 +45,13 @@ bash scripts/build_mac.sh
 
 其他组合使用基础修饰键映射，例如 Command+B 发送 Alt+B；这里没有将所有 Command 组合都替换为 Ctrl。某些编辑器使用 Ctrl+Shift+Z 重做，可在启动参数末尾添加 `--redo ctrl-shift-z`，默认是 `--redo ctrl-y`。
 
+### Command+Tab 切换 Windows / Mac 窗口
+
+- 在 Mac 菜单栏勾选 **「Command+Tab 切换 Windows 窗口（⌃⌥Tab）」**（或 CLI 设 `CB_CMD_TAB_WIN=1`，默认开启）时，在 Moonlight 中按 `Command+Tab`（及 `Command+Shift+Tab`）映射为 Windows 的 `Alt+Tab`；
+- 取消勾选（或 `CB_CMD_TAB_WIN=0`）时，仅将 `Command+Tab` / `Command+Shift+Tab` 放行给 macOS 原生应用切换栏，方便直接切回 Mac 窗口，其他快捷键（如 `⌘C/⌘V`、`Option+E`、滚动）照常作用于 Windows；
+- 在 Moonlight 中可随时按 **`Control + Option + Tab`**（`⌃⌥Tab`）实时切换两种模式，无需断开重连，菜单栏勾选状态会自动同步。
+- 建议将 Moonlight 自身的「捕获系统快捷键（Capture system keyboard shortcuts）」设为关闭（Never），以便本开关关闭时 macOS 能顺利接管 `Command+Tab`；开关开启时仍由本程序直接定向投递给 Moonlight。
+
 ⌘V 使用 Windows 当前剪贴板，不会强制重发 Mac 的旧文字。Mac 有新复制的文字或图片待同步时，先等全部待发送内容确认写入，再执行 Shift+Insert；没有新内容时直接执行。这允许在 Windows 内部使用 ⌘C/V 复制和粘贴文件（目标应用需支持 Insert 组合）。Mac 与 Windows 之间已支持[图片及附带纯文本同步](images.md)，文件跨设备传输仍未实现。
 
 连接建立前已有的 Mac 文字不会自动发送，需要重新复制。断线、确认超时、剪贴板读取失败或离开 Moonlight 会取消尚未执行的粘贴，不在重连后重放。

@@ -40,6 +40,9 @@ static CGEventSourceRef event_source;
 static cb_key_state state;
 static unsigned forwarded_mods;
 static int context_active, wait_neutral;
+/* 1=Command+Tab 切换 Windows 窗口（Alt+Tab）；0=放行给 macOS 原生应用切换。 */
+static int cmd_tab_windows = 1;
+static int mac_cmd_tab_active;
 static int caps_enabled, caps_peer_ready;
 static cb_caps_hold caps_hold;
 typedef struct { unsigned action; pid_t pid; uint64_t time; } caps_request;
@@ -216,6 +219,7 @@ static void release_state(void)
     cb_key_reset(&state, redo_mode);
     cb_caps_cancel(&caps_hold);
     forwarded_mods = 0;
+    mac_cmd_tab_active = 0;
     pthread_mutex_lock(&mutex);
     paste_phase = 0;
     paste_pid = 0;
@@ -515,6 +519,37 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
             }
             return event;
         }
+        /* macOS 原生 Command+Tab 应用切换栏已打开：放行全部后续按键直到松开 Command。 */
+        if (mac_cmd_tab_active) {
+            if (!(physical & CB_MOD_COMMAND)) {
+                mac_cmd_tab_active = 0;
+                state.raw_mods = physical;
+                state.command_used = 0;
+                state.command_alt = 0;
+                wait_neutral = (physical != 0);
+            }
+            return event;
+        }
+        /* 快捷热键 Control+Option+Tab：实时切换 Command+Tab 归属（Windows / macOS），不需重连。 */
+        if (type == kCGEventKeyDown && key == CB_MAC_TAB &&
+            physical == (CB_MOD_CONTROL | CB_MOD_OPTION)) {
+            if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) == 0) {
+                cmd_tab_windows = !cmd_tab_windows;
+                printf("Command+Tab mode: %s.\n",
+                    cmd_tab_windows ? "Windows (Alt+Tab)" : "macOS (native)");
+            }
+            state.held[CB_MAC_TAB] = (cb_held_key){1, 0, 1, CB_MAC_TAB, 0};
+            return NULL;
+        }
+        /* 关闭 Windows 切换模式时，将 Command+Tab / Command+Shift+Tab 放行给 macOS。 */
+        if (!cmd_tab_windows && type == kCGEventKeyDown && key == CB_MAC_TAB &&
+            (physical == CB_MOD_COMMAND || physical == (CB_MOD_COMMAND | CB_MOD_SHIFT))) {
+            state.command_used = 1;
+            state.command_alt = 0;
+            sync_mods(proxy, 0, 0);
+            mac_cmd_tab_active = 1;
+            return event;
+        }
         int kind = type == kCGEventFlagsChanged ? CB_KEY_FLAGS :
                    type == kCGEventKeyDown ? CB_KEY_DOWN : CB_KEY_UP;
         cb_key_result result = cb_key_process(&state, kind, key, physical);
@@ -708,6 +743,9 @@ int cb_keyboard_init(int redo_shift_z)
     scroll_scale = parse_scroll_scale();
     const char *invert_option = getenv("CB_SCROLL_INVERT");
     scroll_invert = invert_option && strcmp(invert_option, "1") == 0;
+    const char *cmd_tab_option = getenv("CB_CMD_TAB_WIN");
+    cmd_tab_windows = !(cmd_tab_option && strcmp(cmd_tab_option, "0") == 0);
+    mac_cmd_tab_active = 0;
     smooth_peer_ready = 0;
     scroll_in_flight = 0;
     scroll_head = scroll_count = 0;
@@ -748,6 +786,8 @@ int cb_keyboard_init(int redo_shift_z)
         printf("Smooth trackpad scrolling enabled (1:1 Mac scale=%.2f; waiting for Windows engine).\n", scroll_scale);
     if (caps_enabled)
         puts("Caps Lock physical listener enabled (short=Win+Space or caps off; hold 1s=toggle). Waiting for Windows readiness.");
+    printf("Command+Tab mode: %s (toggle with Ctrl+Option+Tab).\n",
+        cmd_tab_windows ? "Windows (Alt+Tab)" : "macOS (native)");
     puts("Keyboard mapping enabled for foreground Moonlight while connected.");
     return 0;
 }

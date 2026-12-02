@@ -8,7 +8,7 @@ enum { CB_KEY_FLAGS, CB_KEY_DOWN, CB_KEY_UP };
 enum {
     CB_MAC_A = 0, CB_MAC_S = 1, CB_MAC_F = 3, CB_MAC_Z = 6,
     CB_MAC_X = 7, CB_MAC_C = 8, CB_MAC_V = 9, CB_MAC_R = 15,
-    CB_MAC_Y = 16, CB_MAC_T = 17, CB_MAC_INSERT = 114
+    CB_MAC_Y = 16, CB_MAC_T = 17, CB_MAC_TAB = 48, CB_MAC_INSERT = 114
 };
 #define CB_KEY_COUNT 128
 typedef struct {
