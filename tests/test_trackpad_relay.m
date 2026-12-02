@@ -145,11 +145,46 @@ int main(void) {
             assert(got.dx_fp == cb_scroll_fp_from_pts(2.0));
             scroll_invert = 0;
 
-            /* 按住 Ctrl 缩放时透传给 Moonlight，并先发送可靠 STOP 停止残留滚动。 */
-            CGEventRef zoom = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, 4, 0, 0);
-            CGEventSetFlags(zoom, kCGEventFlagMaskControl);
-            assert(key_callback(NULL, kCGEventScrollWheel, zoom, NULL) == zoom);
-            CFRelease(zoom);
+            /* 按住 Shift 上下滚动时，macOS 会把位移换到 Axis2；必须还原为纵向增量走平滑引擎。 */
+            CGEventRef shift_pan = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, 0, -6, 0);
+            CGEventSetFlags(shift_pan, kCGEventFlagMaskShift);
+            CGEventSetIntegerValueField(shift_pan, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
+            assert(key_callback(NULL, kCGEventScrollWheel, shift_pan, NULL) == NULL);
+            CFRelease(shift_pan);
+            assert(cb_keyboard_scroll_take(&got) == 1);
+            assert(got.dy_fp == cb_scroll_fp_from_pts(6.0) && got.dx_fp == 0);
+
+            /* 按住 Control 缩放时走精确缩放引擎，屏蔽松手惯性并在抬手时发 STOP。 */
+            CGEventRef ctrl_zoom = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -5, 0, 0);
+            CGEventSetFlags(ctrl_zoom, kCGEventFlagMaskControl);
+            CGEventSetIntegerValueField(ctrl_zoom, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
+            assert(key_callback(NULL, kCGEventScrollWheel, ctrl_zoom, NULL) == NULL);
+            CFRelease(ctrl_zoom);
+            assert(cb_keyboard_scroll_take(&got) == 1 && got.dy_fp == cb_scroll_fp_from_pts(5.0));
+
+            CGEventRef ctrl_mom = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -10, 0, 0);
+            CGEventSetFlags(ctrl_mom, kCGEventFlagMaskControl);
+            CGEventSetIntegerValueField(ctrl_mom, kCGScrollWheelEventMomentumPhase, kCGMomentumScrollPhaseContinue);
+            assert(key_callback(NULL, kCGEventScrollWheel, ctrl_mom, NULL) == NULL);
+            CFRelease(ctrl_mom);
+            assert(cb_keyboard_scroll_take(&got) == 0); /* 缩放惯性被吞掉，不产生过冲 */
+
+            CGEventRef ctrl_end = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, 0, 0, 0);
+            CGEventSetFlags(ctrl_end, kCGEventFlagMaskControl);
+            CGEventSetIntegerValueField(ctrl_end, kCGScrollWheelEventScrollPhase, kCGScrollPhaseEnded);
+            assert(key_callback(NULL, kCGEventScrollWheel, ctrl_end, NULL) == NULL);
+            CFRelease(ctrl_end);
+            assert(cb_keyboard_scroll_take(&got) == 1 && got.phase == CB_SCROLL_PHASE_STOP);
+
+            /* 按住 Command / Option 时仍透传给 Moonlight，并先发送可靠 STOP。 */
+            CGEventRef warm = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -2, 0, 0);
+            assert(key_callback(NULL, kCGEventScrollWheel, warm, NULL) == NULL);
+            CFRelease(warm);
+            assert(cb_keyboard_scroll_take(&got) == 1);
+            CGEventRef cmd_scroll = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, 4, 0, 0);
+            CGEventSetFlags(cmd_scroll, kCGEventFlagMaskCommand);
+            assert(key_callback(NULL, kCGEventScrollWheel, cmd_scroll, NULL) == cmd_scroll);
+            CFRelease(cmd_scroll);
             assert(cb_keyboard_scroll_take(&got) == 1 && got.phase == CB_SCROLL_PHASE_STOP);
 
             /* 切走 Moonlight 前台时，自动发送 STOP 并对其他应用原样透传滚动。 */

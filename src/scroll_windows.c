@@ -35,9 +35,11 @@
 #endif
 
 #define CB_SCROLL_TAG ((ULONG_PTR)0x43425332u)
-/* 120Hz = 8.333ms（现代应用）；60Hz = 16.667ms（Java Swing / JetBrains IDE）。 */
+/* 120Hz = 8.333ms（现代应用）；60Hz = 16.667ms（Java Swing）；30Hz = 33.333ms（Ctrl 缩放步进）。 */
 #define CB_SCROLL_FRAME_120HZ_100NS (-83333LL)
 #define CB_SCROLL_FRAME_60HZ_100NS  (-166667LL)
+#define CB_SCROLL_FRAME_ZOOM_100NS  (-333333LL)
+#define CB_SCROLL_ZOOM_STEP         120
 
 static SRWLOCK scroll_lock = SRWLOCK_INIT;
 static HANDLE worker_thread;
@@ -176,10 +178,14 @@ static int cursor_is_java_awt(void)
     return n >= 6 && wcsncmp(cls, L"SunAwt", 6) == 0;
 }
 
-static void arm_frame_timer(int java_mode)
+static void arm_frame_timer(int java_mode, int ctrl_zoom)
 {
     LARGE_INTEGER due;
-    due.QuadPart = java_mode ? CB_SCROLL_FRAME_60HZ_100NS : CB_SCROLL_FRAME_120HZ_100NS;
+    if (ctrl_zoom) {
+        due.QuadPart = CB_SCROLL_FRAME_ZOOM_100NS;
+    } else {
+        due.QuadPart = java_mode ? CB_SCROLL_FRAME_60HZ_100NS : CB_SCROLL_FRAME_120HZ_100NS;
+    }
     (void)SetWaitableTimer(frame_timer, &due, 0, NULL, NULL, FALSE);
 }
 
@@ -194,6 +200,7 @@ static DWORD WINAPI scroll_worker(void *unused)
     QueryPerformanceCounter(&prev_tick);
     int timer_armed = 0;
     int java_mode = 0;
+    int prev_ctrl_zoom = 0;
     ULONGLONG class_checked_ms = 0;
 
     HANDLE idle_handles[3] = { stop_event, wake_event, (HANDLE)udp_event };
@@ -218,8 +225,9 @@ static DWORD WINAPI scroll_worker(void *unused)
             class_checked_ms = now_ms;
         }
 
-        double default_dt = java_mode ? 16.667 : 8.333;
-        double min_interval = java_mode ? 15.0 : 7.5;
+        int ctrl_zoom = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        double default_dt = ctrl_zoom ? 33.333 : (java_mode ? 16.667 : 8.333);
+        double min_interval = ctrl_zoom ? 30.0 : (java_mode ? 15.0 : 7.5);
         int min_step = java_mode ? 8 : 1;
 
         LARGE_INTEGER now_qpc;
@@ -239,6 +247,11 @@ static DWORD WINAPI scroll_worker(void *unused)
         int active_after = 0;
 
         AcquireSRWLockExclusive(&scroll_lock);
+        if (ctrl_zoom != prev_ctrl_zoom) {
+            /* 切换缩放/普通滚动模式时清空旧缓冲，防止残留位移串扰。 */
+            cb_scroll_engine_stop(&engine);
+            prev_ctrl_zoom = ctrl_zoom;
+        }
         if (wait == WAIT_OBJECT_0 + 2) {
             if (drain_udp_locked(now_ms) && !timer_armed) {
                 /* 从空闲状态收到首包时立即执行首拍，不额外等待。 */
@@ -247,20 +260,28 @@ static DWORD WINAPI scroll_worker(void *unused)
             }
         } else if (wait == WAIT_OBJECT_0 + 1) {
             /* TCP 回退推入或会话变更唤醒。 */
-            if (!timer_armed && cb_scroll_engine_active_ex(&engine, min_step)) {
+            int has_work = ctrl_zoom
+                ? cb_scroll_engine_zoom_active(&engine, CB_SCROLL_ZOOM_STEP)
+                : cb_scroll_engine_active_ex(&engine, min_step);
+            if (!timer_armed && has_work) {
                 should_step = 1;
                 dt_ms = default_dt;
             }
         }
         if (should_step) {
-            if (java_mode) {
+            if (ctrl_zoom) {
+                emit_v = cb_scroll_engine_step_zoom(&engine, CB_SCROLL_ZOOM_STEP);
+                emit_h = 0;
+            } else if (java_mode) {
                 cb_scroll_engine_step_ex(&engine, dt_ms, (uint64_t)now_ms, 20.0, 28.0, min_step, &emit_v, &emit_h);
             } else {
                 cb_scroll_engine_step(&engine, dt_ms, (uint64_t)now_ms, &emit_v, &emit_h);
             }
             prev_tick = now_qpc;
         }
-        active_after = cb_scroll_engine_active_ex(&engine, min_step);
+        active_after = ctrl_zoom
+            ? cb_scroll_engine_zoom_active(&engine, CB_SCROLL_ZOOM_STEP)
+            : cb_scroll_engine_active_ex(&engine, min_step);
         ReleaseSRWLockExclusive(&scroll_lock);
 
         if (emit_v != 0 || emit_h != 0) {
@@ -269,7 +290,7 @@ static DWORD WINAPI scroll_worker(void *unused)
 
         if (active_after) {
             if (!timer_armed || should_step) {
-                arm_frame_timer(java_mode);
+                arm_frame_timer(java_mode, ctrl_zoom);
                 timer_armed = 1;
             }
         } else if (timer_armed) {

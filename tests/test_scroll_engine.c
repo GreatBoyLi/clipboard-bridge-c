@@ -203,6 +203,29 @@ int main(void)
         assert(events_emitted > 0 && events_emitted <= 8);
     }
 
+    /* 9. Ctrl 精确缩放模式：攒满标准 120 才触发 1 档，反向立即清零，不乱跳档。 */
+    {
+        cb_scroll_engine e;
+        cb_scroll_engine_init(&e, 1.0);
+        uint64_t now = 6000;
+        /* 50pt * 1.2 = 60 < 120：不误触发。 */
+        cb_scroll_event z1 = {cb_scroll_fp_from_pts(50.0), 0, CB_SCROLL_PHASE_TOUCH_ACTIVE};
+        cb_scroll_engine_push(&e, &z1, 3, 3, now);
+        assert(cb_scroll_engine_step_zoom(&e, 120) == 0);
+        assert(!cb_scroll_engine_zoom_active(&e, 120));
+        /* 再推 50pt 凑满 120：精准输出 +120（1 档）。 */
+        cb_scroll_engine_push(&e, &z1, 3, 3, now + 16);
+        assert(cb_scroll_engine_step_zoom(&e, 120) == 120);
+        assert(cb_scroll_engine_step_zoom(&e, 120) == 0);
+        /* 推 60 后立即反向推 -100pt（-120）：旧正向余量清零，立刻输出 -120。 */
+        cb_scroll_engine_push(&e, &z1, 3, 3, now + 32);
+        assert(cb_scroll_engine_step_zoom(&e, 120) == 0);
+        cb_scroll_event zrev = {cb_scroll_fp_from_pts(-100.0), 0, CB_SCROLL_PHASE_TOUCH_ACTIVE};
+        cb_scroll_engine_push(&e, &zrev, 3, 3, now + 48);
+        assert(cb_scroll_engine_step_zoom(&e, 120) == -120);
+        assert(!cb_scroll_engine_zoom_active(&e, 120));
+    }
+
     puts("120Hz smooth scroll engine and protocol tests passed");
     return 0;
 }

@@ -437,24 +437,47 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
             if (!peer_ready || !check_context()) return event;
             /* 外接实体鼠标滚轮原样透传给 Moonlight，仅接管触控板连续滚动。 */
             if (!CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous)) return event;
-            /* 按住修饰键（Ctrl/Cmd 缩放、Shift 横滚等）时透传给 Moonlight。 */
+            /* 接管无修饰键、Shift（精确横滚）及 Control（精确缩放）；Option/Command 仍透传。 */
             CGEventFlags flags = CGEventGetFlags(event);
-            if (wait_neutral || physical_mods(flags) != 0) {
+            unsigned mods = physical_mods(flags);
+            if (wait_neutral || (mods & ~(CB_MOD_SHIFT | CB_MOD_CONTROL)) != 0) {
                 if (scroll_in_flight) {
                     scroll_in_flight = 0;
                     dispatch_scroll_event((cb_scroll_event){0, 0, CB_SCROLL_PHASE_STOP}, 1);
                 }
                 return event;
             }
+            uint8_t phase = extract_scroll_phase(event);
+            /* 按住 Control 缩放时屏蔽松手惯性，手指一停缩放即停，杜绝过冲。 */
+            if (mods & CB_MOD_CONTROL) {
+                if (phase & (CB_SCROLL_PHASE_MOMENTUM | CB_SCROLL_PHASE_MOMENTUM_END)) {
+                    return NULL;
+                }
+                if (phase & CB_SCROLL_PHASE_TOUCH_END) {
+                    scroll_in_flight = 0;
+                    dispatch_scroll_event((cb_scroll_event){0, 0, CB_SCROLL_PHASE_STOP}, 0);
+                    return NULL;
+                }
+            }
             double dir = scroll_invert ? 1.0 : -1.0;
-            double dy_pts = extract_axis_points(event,
-                kCGScrollWheelEventPointDeltaAxis1, kCGScrollWheelEventFixedPtDeltaAxis1) * scroll_scale * dir;
-            double dx_pts = extract_axis_points(event,
-                kCGScrollWheelEventPointDeltaAxis2, kCGScrollWheelEventFixedPtDeltaAxis2) * scroll_scale * dir;
+            double dy_raw = extract_axis_points(event,
+                kCGScrollWheelEventPointDeltaAxis1, kCGScrollWheelEventFixedPtDeltaAxis1);
+            double dx_raw = extract_axis_points(event,
+                kCGScrollWheelEventPointDeltaAxis2, kCGScrollWheelEventFixedPtDeltaAxis2);
+            if (mods & CB_MOD_SHIFT) {
+                /* macOS 按住 Shift 上下滚动时会自动把 Axis1 交换到 Axis2；
+                 * 还原回纵向增量，让 Windows 收到平滑的 Shift+WM_MOUSEWHEEL 横向平移。 */
+                if (fabs(dx_raw) > fabs(dy_raw)) {
+                    dy_raw = dx_raw;
+                }
+                dx_raw = 0.0;
+            }
+            double dy_pts = dy_raw * scroll_scale * dir;
+            double dx_pts = dx_raw * scroll_scale * dir;
             cb_scroll_event scroll_ev = {
                 cb_scroll_fp_from_pts(dy_pts),
                 cb_scroll_fp_from_pts(dx_pts),
-                extract_scroll_phase(event)
+                phase
             };
             if (scroll_ev.dy_fp != 0 || scroll_ev.dx_fp != 0 || scroll_ev.phase != 0) {
                 scroll_in_flight = (scroll_ev.phase & CB_SCROLL_PHASE_MOMENTUM_END) ? 0 : 1;

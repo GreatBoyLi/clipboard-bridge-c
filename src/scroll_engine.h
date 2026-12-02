@@ -294,11 +294,13 @@ static inline void cb_scroll_engine_push(
     /* Windows MOUSEEVENTF_HWHEEL 正值向右滚动视口，与 macOS Axis2 方向相反。 */
     double dx_w = -dx_pts * (3.6 / eff_h) * e->scale;
 
-    if ((dy_w > 0.0 && e->pending_y < 0.0) || (dy_w < 0.0 && e->pending_y > 0.0)) {
+    if ((dy_w > 0.0 && (e->pending_y < 0.0 || e->remainder_y < 0.0)) ||
+        (dy_w < 0.0 && (e->pending_y > 0.0 || e->remainder_y > 0.0))) {
         e->pending_y = 0.0;
         e->remainder_y = 0.0;
     }
-    if ((dx_w > 0.0 && e->pending_x < 0.0) || (dx_w < 0.0 && e->pending_x > 0.0)) {
+    if ((dx_w > 0.0 && (e->pending_x < 0.0 || e->remainder_x < 0.0)) ||
+        (dx_w < 0.0 && (e->pending_x > 0.0 || e->remainder_x > 0.0))) {
         e->pending_x = 0.0;
         e->remainder_x = 0.0;
     }
@@ -414,6 +416,39 @@ static inline void cb_scroll_engine_step(
 )
 {
     cb_scroll_engine_step_ex(e, dt_ms, now_ms, 14.0, 22.0, 1, out_v, out_h);
+}
+
+/*
+ * Ctrl 缩放模式：以标准单格 WHEEL_DELTA（120）为步进单位，
+ * 每拍最多输出一格（±120），防止 draw.io/浏览器因微增量连发导致缩放失控；
+ * 剩余未满一格的位移保留累加，反向或抬手时立即清零。
+ */
+static inline int cb_scroll_engine_zoom_active(const cb_scroll_engine *e, int step_size)
+{
+    if (step_size < 1) {
+        step_size = 120;
+    }
+    return fabs(e->pending_y) > 1e-6 || fabs(e->remainder_y) >= (double)step_size;
+}
+
+static inline int cb_scroll_engine_step_zoom(cb_scroll_engine *e, int step_size)
+{
+    if (step_size < 1) {
+        step_size = 120;
+    }
+    e->remainder_y += e->pending_y;
+    e->pending_y = 0.0;
+    e->pending_x = 0.0;
+    e->remainder_x = 0.0;
+    if (e->remainder_y >= (double)step_size) {
+        e->remainder_y -= (double)step_size;
+        return step_size;
+    }
+    if (e->remainder_y <= -(double)step_size) {
+        e->remainder_y += (double)step_size;
+        return -step_size;
+    }
+    return 0;
 }
 
 #endif /* CB_SCROLL_ENGINE_H */

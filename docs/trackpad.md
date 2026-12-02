@@ -5,9 +5,11 @@
 ## 工作原理
 
 1. **Mac 端精确拦截触控板滚轮**：
-   - 仅当官方 Moonlight 位于前台、连接已认证、Windows 端声明就绪、输入来自触控板连续滚动（`IsContinuous == 1`）且**未按住任何修饰键**时拦截 `kCGEventScrollWheel`。
-   - 直接提取 macOS 原生亚像素增量（垂直 + 水平）以及精确的触摸阶段（`MayBegin / Began / Changed / Ended`）与苹果原生惯性阶段（`Momentum`）。
-   - **外接实体鼠标滚轮**及**按住修饰键的滚动**（例如 `Ctrl`/`Cmd` 缩放、`Shift` 横滚）全部原样透传给 Moonlight。
+   - 当官方 Moonlight 位于前台、连接已认证、Windows 端声明就绪且输入来自触控板连续滚动（`IsContinuous == 1`）时拦截 `kCGEventScrollWheel`：
+     - **无修饰键**：直接提取垂直 + 水平原生亚像素增量及触摸/惯性阶段；
+     - **`Shift` + 上下滚动**（如 draw.io / 表格横向平移）：自动还原 macOS 交换到 `Axis2` 的位移，走同样精准的 120Hz 平滑滚轮通道；
+     - **`Control` + 上下滚动**（如 draw.io / 浏览器 / 编辑器缩放）：屏蔽松手惯性并在抬手时立刻发 `STOP`，配合 Windows 端每档标准 `±120` 步进累加，杜绝缩放过冲和乱跳；
+     - **外接实体鼠标滚轮**及 **`Option`/`Command` + 滚动**全部原样透传给 Moonlight。
    - **三指前进/后退**（右滑后退、左滑前进）通过 `CFRunLoopSource` 即时唤醒事件线程，消除原来的 0~50ms 定时器延迟。
 
 2. **低延迟 UDP 快车道（自动 TCP 回退）**：
