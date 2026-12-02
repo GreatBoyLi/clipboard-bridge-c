@@ -53,7 +53,14 @@ static void record_event(CGEventRef event) {
     emitted_flags[emitted] = flags;
     emitted_types[emitted++] = CGEventGetType(event);
 }
-static int pid_posts;
+static int pid_posts, mac_switches;
+static pid_t last_switched_from, last_switched_to;
+static void test_activate_mac(pid_t moonlight_pid, pid_t preferred_pid) {
+    ++mac_switches;
+    last_switched_from = moonlight_pid;
+    last_switched_to = preferred_pid;
+}
+#define cb_activate_mac_app test_activate_mac
 static void test_post_pid(pid_t pid, CGEventRef event) {
     assert(pid == 200);
     assert(CGEventGetIntegerValueField(event, kCGEventSourceUserData) == 0x43424b45LL);
@@ -171,27 +178,24 @@ int main(void) {
         assert(cmd_tab_windows == 0);
         for (int i = 0; i < emitted; ++i) assert(emitted_keys[i] != CB_MAC_TAB);
 
-        /* macOS 原生模式下：Command+Shift+Tab 先释放 Windows Shift，再完整放行直到 Command 松开。 */
-        emitted = 0;
+        /* macOS 模式下：记录上一个 Mac 应用，按 Command+Shift+Tab 先释放 Windows Shift 再直接切回 Mac 应用。 */
+        focus_pid = 100; assert(!check_context());
+        assert(previous_mac_pid == 100);
+        focus_pid = 200; assert(check_context());
+        emitted = 0; mac_switches = 0;
         input(kCGEventFlagsChanged, 56, kCGEventFlagMaskShift);
         input(kCGEventFlagsChanged, 55, kCGEventFlagMaskShift | kCGEventFlagMaskCommand);
-        CGEventRef tab_down = CGEventCreateKeyboardEvent(event_source, CB_MAC_TAB, true);
-        CGEventSetFlags(tab_down, kCGEventFlagMaskShift | kCGEventFlagMaskCommand);
-        assert(key_callback((CGEventTapProxy)(uintptr_t)1, kCGEventKeyDown, tab_down, NULL) == tab_down);
-        CFRelease(tab_down);
+        input(kCGEventKeyDown, CB_MAC_TAB, kCGEventFlagMaskShift | kCGEventFlagMaskCommand);
         assert(mac_cmd_tab_active == 1 && forwarded_mods == 0);
-        CGEventRef tab_up = CGEventCreateKeyboardEvent(event_source, CB_MAC_TAB, false);
-        CGEventSetFlags(tab_up, kCGEventFlagMaskCommand);
-        assert(key_callback((CGEventTapProxy)(uintptr_t)1, kCGEventKeyUp, tab_up, NULL) == tab_up);
-        CFRelease(tab_up);
-        CGEventRef cmd_up = CGEventCreateKeyboardEvent(event_source, 55, false);
-        CGEventSetType(cmd_up, kCGEventFlagsChanged);
-        CGEventSetFlags(cmd_up, 0);
-        assert(key_callback((CGEventTapProxy)(uintptr_t)1, kCGEventFlagsChanged, cmd_up, NULL) == cmd_up);
-        CFRelease(cmd_up);
+        assert(mac_switches == 1 && last_switched_from == 200 && last_switched_to == 100);
+        input(kCGEventKeyUp, CB_MAC_TAB, kCGEventFlagMaskCommand);
+        input(kCGEventFlagsChanged, 55, 0);
         assert(mac_cmd_tab_active == 0 && !wait_neutral);
-        /* 放行期间绝不向 Windows 补发 Alt 点击。 */
-        for (int i = 0; i < emitted; ++i) assert(!(emitted_flags[i] & kCGEventFlagMaskAlternate));
+        /* 切换期间绝不向 Windows 补发 Alt 或 Tab。 */
+        for (int i = 0; i < emitted; ++i) {
+            assert(!(emitted_flags[i] & kCGEventFlagMaskAlternate));
+            assert(emitted_keys[i] != CB_MAC_TAB);
+        }
 
         /* 其余快捷键（如 Command+C）照常映射给 Windows。 */
         emitted = 0; reject_alt = 1;

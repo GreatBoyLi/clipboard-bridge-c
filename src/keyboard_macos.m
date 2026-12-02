@@ -40,9 +40,10 @@ static CGEventSourceRef event_source;
 static cb_key_state state;
 static unsigned forwarded_mods;
 static int context_active, wait_neutral;
-/* 1=Command+Tab 切换 Windows 窗口（Alt+Tab）；0=放行给 macOS 原生应用切换。 */
+/* 1=Command+Tab 切换 Windows 窗口（Alt+Tab）；0=直接切回上一个 Mac 应用。 */
 static int cmd_tab_windows = 1;
 static int mac_cmd_tab_active;
+static pid_t previous_mac_pid;
 static int caps_enabled, caps_peer_ready;
 static cb_caps_hold caps_hold;
 typedef struct { unsigned action; pid_t pid; uint64_t time; } caps_request;
@@ -274,6 +275,72 @@ static void queue_touch_navigation(unsigned short key, pid_t pid)
     }
 }
 
+#ifndef cb_activate_mac_app
+#ifdef NSRunningApplication
+static void cb_activate_mac_app(pid_t moonlight_pid, pid_t preferred_pid)
+{
+    (void)moonlight_pid;
+    (void)preferred_pid;
+}
+#else
+static int try_activate_mac_pid(pid_t pid, pid_t exclude_pid)
+{
+    if (pid <= 0 || pid == exclude_pid) return 0;
+    NSRunningApplication *target = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!target || target.terminated || target.activationPolicy != NSApplicationActivationPolicyRegular)
+        return 0;
+    if ([target.bundleIdentifier isEqualToString:@"com.moonlight-stream.Moonlight"])
+        return 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return [target activateWithOptions:NSApplicationActivateIgnoringOtherApps] ? 1 : 0;
+#pragma clang diagnostic pop
+}
+
+/*
+ * Moonlight 开启「捕获系统快捷键」时会拦截系统级 Command+Tab（这是 Option->Win 转发必需的）。
+ * 因此切回 Mac 窗口时，直接激活上一个常规 Mac 应用，使 Moonlight 立刻让出前台与快捷键捕获。
+ */
+static void cb_activate_mac_app(pid_t moonlight_pid, pid_t preferred_pid)
+{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        @autoreleasepool {
+            if (try_activate_mac_pid(preferred_pid, moonlight_pid)) return;
+            CFArrayRef windows = CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                kCGNullWindowID);
+            if (windows) {
+                CFIndex count = CFArrayGetCount(windows);
+                int switched = 0;
+                for (CFIndex i = 0; i < count && !switched; ++i) {
+                    CFDictionaryRef info = (CFDictionaryRef)CFArrayGetValueAtIndex(windows, i);
+                    CFNumberRef layer_num = info ? CFDictionaryGetValue(info, kCGWindowLayer) : NULL;
+                    CFNumberRef pid_num = info ? CFDictionaryGetValue(info, kCGWindowOwnerPID) : NULL;
+                    int layer = -1;
+                    pid_t owner = 0;
+                    if (layer_num && pid_num &&
+                        CFNumberGetValue(layer_num, kCFNumberIntType, &layer) && layer == 0 &&
+                        CFNumberGetValue(pid_num, kCFNumberIntType, &owner)) {
+                        switched = try_activate_mac_pid(owner, moonlight_pid);
+                    }
+                }
+                CFRelease(windows);
+                if (switched) return;
+            }
+            NSArray<NSRunningApplication *> *finders =
+                [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"];
+            if (finders.count > 0) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                [finders.firstObject activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+            }
+        }
+    });
+}
+#endif
+#endif
+
 static int check_context(void)
 {
     @autoreleasepool {
@@ -302,6 +369,12 @@ static int check_context(void)
         int active = is_connected &&
             [[app bundleIdentifier] isEqualToString:@"com.moonlight-stream.Moonlight"];
         pid_t front_pid = [app processIdentifier];
+        if (front_pid > 0 && ![[app bundleIdentifier] isEqualToString:@"com.moonlight-stream.Moonlight"]) {
+            if (![app respondsToSelector:@selector(activationPolicy)] ||
+                [(id)app activationPolicy] == NSApplicationActivationPolicyRegular) {
+                previous_mac_pid = front_pid;
+            }
+        }
         if (debug_enabled && (front_pid != debug_front_pid || is_connected != debug_connection)) {
             fprintf(stderr, "[keyboard] foreground=%s pid=%d connected=%d active=%d\n",
                 [[app bundleIdentifier] UTF8String] ?: "unknown", (int)front_pid,
@@ -519,7 +592,7 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
             }
             return event;
         }
-        /* macOS 原生 Command+Tab 应用切换栏已打开：放行全部后续按键直到松开 Command。 */
+        /* 正在从 Moonlight 切回 Mac 应用：吞掉剩余 Tab/松手事件，不向 Windows 泄漏按键。 */
         if (mac_cmd_tab_active) {
             if (!(physical & CB_MOD_COMMAND)) {
                 mac_cmd_tab_active = 0;
@@ -528,7 +601,7 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
                 state.command_alt = 0;
                 wait_neutral = (physical != 0);
             }
-            return event;
+            return NULL;
         }
         /* 快捷热键 Control+Option+Tab：实时切换 Command+Tab 归属（Windows / macOS），不需重连。 */
         if (type == kCGEventKeyDown && key == CB_MAC_TAB &&
@@ -541,14 +614,15 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
             state.held[CB_MAC_TAB] = (cb_held_key){1, 0, 1, CB_MAC_TAB, 0};
             return NULL;
         }
-        /* 关闭 Windows 切换模式时，将 Command+Tab / Command+Shift+Tab 放行给 macOS。 */
+        /* 关闭 Windows 切换模式时，直接激活上一个 Mac 应用（即使 Moonlight 开启了捕获系统快捷键也能切出）。 */
         if (!cmd_tab_windows && type == kCGEventKeyDown && key == CB_MAC_TAB &&
             (physical == CB_MOD_COMMAND || physical == (CB_MOD_COMMAND | CB_MOD_SHIFT))) {
             state.command_used = 1;
             state.command_alt = 0;
             sync_mods(proxy, 0, 0);
             mac_cmd_tab_active = 1;
-            return event;
+            cb_activate_mac_app(target_pid, previous_mac_pid);
+            return NULL;
         }
         int kind = type == kCGEventFlagsChanged ? CB_KEY_FLAGS :
                    type == kCGEventKeyDown ? CB_KEY_DOWN : CB_KEY_UP;

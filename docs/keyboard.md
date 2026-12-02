@@ -48,9 +48,9 @@ bash scripts/build_mac.sh
 ### Command+Tab 切换 Windows / Mac 窗口
 
 - 在 Mac 菜单栏勾选 **「Command+Tab 切换 Windows 窗口（⌃⌥Tab）」**（或 CLI 设 `CB_CMD_TAB_WIN=1`，默认开启）时，在 Moonlight 中按 `Command+Tab`（及 `Command+Shift+Tab`）映射为 Windows 的 `Alt+Tab`；
-- 取消勾选（或 `CB_CMD_TAB_WIN=0`）时，仅将 `Command+Tab` / `Command+Shift+Tab` 放行给 macOS 原生应用切换栏，方便直接切回 Mac 窗口，其他快捷键（如 `⌘C/⌘V`、`Option+E`、滚动）照常作用于 Windows；
+- 取消勾选（或 `CB_CMD_TAB_WIN=0`）时，在 Moonlight 中按 `Command+Tab` / `Command+Shift+Tab` 会直接切回上一个 Mac 应用（即使 Moonlight 开启着「捕获系统快捷键」也能丝滑切出，且切出后继续按住 `Command` 按 `Tab` 会由 macOS 原生应用切换栏接管）；其他快捷键（如 `⌘C/⌘V`、`Option+E`、滚动）照常作用于 Windows；
 - 在 Moonlight 中可随时按 **`Control + Option + Tab`**（`⌃⌥Tab`）实时切换两种模式，无需断开重连，菜单栏勾选状态会自动同步。
-- 建议将 Moonlight 自身的「捕获系统快捷键（Capture system keyboard shortcuts）」设为关闭（Never），以便本开关关闭时 macOS 能顺利接管 `Command+Tab`；开关开启时仍由本程序直接定向投递给 Moonlight。
+- **Moonlight 设置请保持「捕获系统快捷键（Capture system keyboard shortcuts）」开启（Always 或 In Fullscreen）**，确保 `Option` → Windows `Win` 键转发始终正常。
 
 ⌘V 使用 Windows 当前剪贴板，不会强制重发 Mac 的旧文字。Mac 有新复制的文字或图片待同步时，先等全部待发送内容确认写入，再执行 Shift+Insert；没有新内容时直接执行。这允许在 Windows 内部使用 ⌘C/V 复制和粘贴文件（目标应用需支持 Insert 组合）。Mac 与 Windows 之间已支持[图片及附带纯文本同步](images.md)，文件跨设备传输仍未实现。
 
