@@ -13,11 +13,11 @@ int main(void) {
     r = cb_key_process(&s, CB_KEY_UP, 0, CB_MOD_COMMAND);
     assert(r.before == CB_MOD_CONTROL && r.after == 0);
     r = cb_key_process(&s, CB_KEY_FLAGS, 55, 0);
-    assert(!r.alt_tap);
+    assert(!r.win_tap);
     cb_key_reset(&s, 0);
     cb_key_process(&s, CB_KEY_DOWN, 0, CB_MOD_COMMAND);
     r = cb_key_process(&s, CB_KEY_FLAGS, 55, 0); // 先松 Command，再松 A
-    assert(r.before == CB_MOD_CONTROL && !r.alt_tap);
+    assert(r.before == CB_MOD_CONTROL && !r.win_tap);
     r = cb_key_process(&s, CB_KEY_UP, 0, 0);
     assert(r.key == 0 && r.before == CB_MOD_CONTROL && r.after == 0);
     r = cb_key_process(&s, CB_KEY_DOWN, 0, CB_MOD_CONTROL);

@@ -23,27 +23,72 @@ bash scripts/build_mac.sh
 
 ## 规则
 
-| Mac 实际按键 | Windows 目标按键 |
+总原则：**Command + 任意键默认按 Ctrl 发送**（⌘W、⌘1~9、⌘N、⌘L、⌘P 等无需单独配置），只保留下表中的例外。
+
+### 修饰键
+
+| Mac 按键 | Windows 按键 |
 | --- | --- |
 | Control | Ctrl |
-| Option | Win |
-| Command | Alt |
+| Option | Win（单按一次 = 打开开始菜单） |
+| Command | Ctrl（单按不发送任何键，避免激活菜单栏导致输入框失焦） |
 | Shift | Shift |
-| Command+A | Ctrl+A（全选） |
-| Command+S | Ctrl+S（保存） |
-| Command+F | Ctrl+F（查找） |
-| Command+X | Ctrl+X（剪切） |
-| Command+T | Ctrl+T（浏览器新建标签页） |
-| Command+R | Ctrl+R（浏览器刷新） |
-| Command+C | Ctrl+Insert（复制，取决于目标应用支持） |
-| Command+V | Shift+Insert（粘贴，取决于目标应用支持） |
-| Command+Z | Ctrl+Z（撤销） |
-| Command+Shift+Z | Ctrl+Y（重做） |
-| Control+C | Ctrl+C（保留终端中断行为） |
+| Control + Command | Ctrl + Alt |
 
-为防止 Windows 的 Alt 菜单让输入框失去焦点，Command 按下时先暂存；遇到普通按键后才发送 Alt 组合，单独按下再松开则发送一次 Alt。上述专用组合从头到尾不发送 Alt，也不会在松开后补发 Alt。
+### Command 例外
 
-其他组合使用基础修饰键映射，例如 Command+B 发送 Alt+B；这里没有将所有 Command 组合都替换为 Ctrl。某些编辑器使用 Ctrl+Shift+Z 重做，可在启动参数末尾添加 `--redo ctrl-shift-z`，默认是 `--redo ctrl-y`。
+| Mac 按键 | Windows 效果 |
+| --- | --- |
+| ⌘C | Ctrl+Insert（复制，终端里不会中断程序） |
+| ⌘V | Shift+Insert（粘贴，先等 Mac 新复制的内容同步完成） |
+| ⇧⌘Z | Ctrl+Y（重做） |
+| ⌘Tab / ⇧⌘Tab | Alt+Tab；按住 ⌘ 期间方向键也随 Alt 发送，可在切换栏中选择 |
+| ⌘Q | Alt+F4（关闭当前程序） |
+| ⌘M / ⌘H | 最小化当前窗口（Alt+Space，再按 N） |
+| ⌘\` | Alt+Esc（在窗口之间切换） |
+
+### 文字编辑（Mac 习惯）
+
+| Mac 按键 | Windows 效果 |
+| --- | --- |
+| ⌘← / ⌘→ | Home / End（行首 / 行尾） |
+| ⌘↑ / ⌘↓ | Ctrl+Home / Ctrl+End（文档开头 / 结尾） |
+| ⌥← / ⌥→ | Ctrl+← / Ctrl+→（按单词跳） |
+| ⌘⌫ | 删到行首（Shift+Home，再 Backspace） |
+| fn⌘⌫ | 删到行尾（Shift+End，再 Delete） |
+| ⌥⌫ / fn⌥⌫ | Ctrl+Backspace / Ctrl+Delete（按单词删除） |
+| 以上加 ⇧ | 边移动边选中 |
+
+### 窗口与桌面
+
+| Mac 按键 | Windows 效果 |
+| --- | --- |
+| ⌃⌥← / → / ↑ / ↓ | Win + 方向键（窗口分屏、最大化、还原） |
+| ⌃↑ | Win+Tab（任务视图） |
+| ⌃← / ⌃→ | Win+Ctrl+← / →（切换虚拟桌面） |
+| ⌥ + 其它键 | Win + 该键，例如 ⌥E 打开资源管理器 |
+
+### 留给 Mac 处理（不发给 Windows）
+
+| Mac 按键 | 效果 |
+| --- | --- |
+| ⌘Space | Mac Spotlight |
+| ⌥A | Mac 上的截图软件 |
+| ⇧⌘3 / ⇧⌘4 / ⇧⌘5 | Mac 自带截图 |
+| ⇧⌘W | 打开并切到 Mac 微信 |
+| ⇧⌘E | 打开并切到 Mac QQ |
+
+按下这些组合时，程序先让 Moonlight 交出键盘焦点（画面不切走），再把快捷键交给 macOS，所以 Mac 上第三方软件的全局快捷键也能收到。Spotlight 或截图软件关闭后会自动切回 Moonlight；系统自带的 ⇧⌘4 框选结束后，需要点一下 Moonlight 窗口继续操作。
+
+可在 `~/.config/clipboard-bridge/mac-hotkeys.conf` 自行增删（首次连接时自动生成带说明的模板，修改后断开再连接生效）：
+
+```text
+ctrl+cmd+a                          # 交给 macOS
+shift+cmd+d = com.tencent.WeWorkMac # 打开并切到该 Mac 应用
+!opt+a                              # 取消默认，改为发给 Windows
+```
+
+某些编辑器使用 Ctrl+Shift+Z 重做，可在启动参数末尾添加 `--redo ctrl-shift-z`，默认是 `--redo ctrl-y`。
 
 ### Command+Tab 切换 Windows / Mac 窗口
 

@@ -62,6 +62,18 @@ static void test_activate_mac(pid_t moonlight_pid, int reverse, pid_t preferred_
     last_switched_to = preferred_pid;
 }
 #define cb_activate_mac_app test_activate_mac
+static int hotkey_calls;
+static uint16_t hotkey_key;
+static CGEventFlags hotkey_flags;
+static char hotkey_bundle[128];
+static void test_hotkey_action(pid_t moonlight_pid, uint16_t key, CGEventFlags flags, const char *bundle) {
+    assert(moonlight_pid == 200);
+    ++hotkey_calls;
+    hotkey_key = key;
+    hotkey_flags = flags;
+    snprintf(hotkey_bundle, sizeof(hotkey_bundle), "%s", bundle ? bundle : "");
+}
+#define cb_mac_hotkey_action test_hotkey_action
 static void test_post_pid(pid_t pid, CGEventRef event) {
     assert(pid == 200);
     assert(CGEventGetIntegerValueField(event, kCGEventSourceUserData) == 0x43424b45LL);
@@ -133,10 +145,16 @@ int main(void) {
             assert(emitted_keys[3] == 59 && emitted_flags[3] == 0);
         }
         emitted = 0; reject_alt = 0;
+        /* 单按 Command 不发送任何键，避免激活 Windows 菜单栏。 */
         input(kCGEventFlagsChanged, 55, kCGEventFlagMaskCommand);
         input(kCGEventFlagsChanged, 55, 0);
-        assert(emitted == 2 && emitted_keys[0] == 58 && emitted_keys[1] == 58);
-        assert(emitted_flags[0] & kCGEventFlagMaskAlternate);
+        assert(emitted == 0);
+        /* 单按 Option 仍是一次 Win（打开开始菜单）。 */
+        input(kCGEventFlagsChanged, 58, kCGEventFlagMaskAlternate);
+        assert(emitted == 0);
+        input(kCGEventFlagsChanged, 58, 0);
+        assert(emitted == 2 && emitted_keys[0] == 55 && emitted_keys[1] == 55);
+        assert(emitted_flags[0] & kCGEventFlagMaskCommand);
         assert(emitted_flags[1] == 0);
         /* Option+E 映射为 Command+E 并定向投递给 Moonlight PID，不能泄漏到全局热键流。 */
         emitted = 0; pid_posts = 0;
@@ -216,6 +234,95 @@ int main(void) {
         input(kCGEventFlagsChanged, 58, kCGEventFlagMaskControl);
         input(kCGEventFlagsChanged, 59, 0);
         assert(cmd_tab_windows == 1);
+
+        /* ⌘W、⌘1：默认按 Ctrl 发送（关闭 / 切换浏览器标签）。 */
+        const CGKeyCode tab_keys[] = {CB_MAC_W, 18 /* 1 */, 25 /* 9 */};
+        for (unsigned i = 0; i < sizeof(tab_keys) / sizeof(tab_keys[0]); ++i) {
+            emitted = 0;
+            input(kCGEventFlagsChanged, 55, kCGEventFlagMaskCommand);
+            input(kCGEventKeyDown, tab_keys[i], kCGEventFlagMaskCommand);
+            input(kCGEventKeyUp, tab_keys[i], kCGEventFlagMaskCommand);
+            input(kCGEventFlagsChanged, 55, 0);
+            assert(emitted == 4);
+            assert(emitted_keys[0] == 59 && (emitted_flags[0] & kCGEventFlagMaskControl));
+            assert(emitted_keys[1] == tab_keys[i] && emitted_flags[1] == kCGEventFlagMaskControl);
+            assert(emitted_keys[3] == 59 && emitted_flags[3] == 0);
+        }
+
+        /* ⌘M：Alt+Space 打开窗口菜单，再按 N 最小化；M 本身不发给 Windows。 */
+        emitted = 0;
+        input(kCGEventFlagsChanged, 55, kCGEventFlagMaskCommand);
+        input(kCGEventKeyDown, CB_MAC_M, kCGEventFlagMaskCommand);
+        input(kCGEventKeyUp, CB_MAC_M, kCGEventFlagMaskCommand);
+        input(kCGEventFlagsChanged, 55, 0);
+        assert(emitted == 6);
+        assert(emitted_keys[0] == 58 && (emitted_flags[0] & kCGEventFlagMaskAlternate));
+        assert(emitted_keys[1] == CB_MAC_SPACE && emitted_types[1] == kCGEventKeyDown);
+        assert(emitted_keys[2] == CB_MAC_SPACE && emitted_types[2] == kCGEventKeyUp);
+        assert(emitted_keys[3] == 58 && emitted_flags[3] == 0);
+        assert(emitted_keys[4] == CB_MAC_N && emitted_flags[4] == 0);
+        assert(emitted_keys[5] == CB_MAC_N && emitted_types[5] == kCGEventKeyUp);
+
+        /* ⌘⌫：Shift+Home 选中到行首，再 Backspace 删除。 */
+        emitted = 0;
+        input(kCGEventFlagsChanged, 55, kCGEventFlagMaskCommand);
+        input(kCGEventKeyDown, CB_MAC_BACKSPACE, kCGEventFlagMaskCommand);
+        input(kCGEventKeyUp, CB_MAC_BACKSPACE, kCGEventFlagMaskCommand);
+        input(kCGEventFlagsChanged, 55, 0);
+        assert(emitted == 6);
+        assert(emitted_keys[0] == 56 && (emitted_flags[0] & kCGEventFlagMaskShift));
+        assert(emitted_keys[1] == CB_MAC_HOME && (emitted_flags[1] & kCGEventFlagMaskShift));
+        assert(emitted_keys[3] == 56 && emitted_flags[3] == 0);
+        assert(emitted_keys[4] == CB_MAC_BACKSPACE && emitted_flags[4] == 0);
+
+        /* ⌘←：Home，不带任何修饰键。 */
+        emitted = 0;
+        input(kCGEventFlagsChanged, 55, kCGEventFlagMaskCommand);
+        input(kCGEventKeyDown, CB_MAC_LEFT, kCGEventFlagMaskCommand);
+        input(kCGEventKeyUp, CB_MAC_LEFT, kCGEventFlagMaskCommand);
+        input(kCGEventFlagsChanged, 55, 0);
+        assert(emitted == 2 && emitted_keys[0] == CB_MAC_HOME && emitted_flags[0] == 0);
+
+        /* ⌥←：Ctrl+←（按单词跳），松开 Option 不触发开始菜单。 */
+        emitted = 0;
+        input(kCGEventFlagsChanged, 58, kCGEventFlagMaskAlternate);
+        input(kCGEventKeyDown, CB_MAC_LEFT, kCGEventFlagMaskAlternate);
+        input(kCGEventKeyUp, CB_MAC_LEFT, kCGEventFlagMaskAlternate);
+        input(kCGEventFlagsChanged, 58, 0);
+        assert(emitted == 4);
+        assert(emitted_keys[0] == 59 && (emitted_flags[0] & kCGEventFlagMaskControl));
+        assert(emitted_keys[1] == CB_MAC_LEFT && emitted_flags[1] == kCGEventFlagMaskControl);
+        assert(emitted_keys[3] == 59 && emitted_flags[3] == 0);
+
+        /* 留给 Mac 的快捷键：不向 Windows 发送按键，交给 Mac 处理。 */
+        cb_hotkeys_defaults(&mac_hotkeys);
+        emitted = 0; hotkey_calls = 0;
+        input(kCGEventFlagsChanged, 56, kCGEventFlagMaskShift);
+        input(kCGEventFlagsChanged, 55, kCGEventFlagMaskShift | kCGEventFlagMaskCommand);
+        input(kCGEventKeyDown, CB_MAC_W, kCGEventFlagMaskShift | kCGEventFlagMaskCommand);
+        input(kCGEventKeyUp, CB_MAC_W, kCGEventFlagMaskShift | kCGEventFlagMaskCommand);
+        input(kCGEventFlagsChanged, 55, kCGEventFlagMaskShift);
+        input(kCGEventFlagsChanged, 56, 0);
+        assert(hotkey_calls == 1 && hotkey_key == CB_MAC_W);
+        assert(strcmp(hotkey_bundle, "com.tencent.xinWeChat") == 0);
+        for (int i = 0; i < emitted; ++i) assert(emitted_keys[i] != CB_MAC_W);
+        assert(forwarded_mods == 0);
+
+        emitted = 0; hotkey_calls = 0;
+        input(kCGEventFlagsChanged, 58, kCGEventFlagMaskAlternate);
+        input(kCGEventKeyDown, CB_MAC_A, kCGEventFlagMaskAlternate);
+        input(kCGEventKeyUp, CB_MAC_A, kCGEventFlagMaskAlternate);
+        input(kCGEventFlagsChanged, 58, 0);
+        assert(hotkey_calls == 1 && hotkey_key == CB_MAC_A && hotkey_bundle[0] == 0);
+        assert(hotkey_flags == kCGEventFlagMaskAlternate);
+        assert(emitted == 0); /* 既不发 A，也不在松开 Option 时补发 Win。 */
+
+        emitted = 0; hotkey_calls = 0;
+        input(kCGEventFlagsChanged, 55, kCGEventFlagMaskCommand);
+        input(kCGEventKeyDown, CB_MAC_SPACE, kCGEventFlagMaskCommand);
+        input(kCGEventKeyUp, CB_MAC_SPACE, kCGEventFlagMaskCommand);
+        input(kCGEventFlagsChanged, 55, 0);
+        assert(hotkey_calls == 1 && hotkey_key == CB_MAC_SPACE && emitted == 0);
 
         CFRelease(event_source); event_source = NULL;
         puts("Mac command event relay tests passed");

@@ -16,11 +16,11 @@ int main(void) {
         r = cb_key_process(&s, CB_KEY_UP, keys[i], CB_MOD_COMMAND);
         assert(r.before == CB_MOD_CONTROL && r.after == 0);
         r = cb_key_process(&s, CB_KEY_FLAGS, 55, 0);
-        assert(r.after == 0 && !r.alt_tap);
+        assert(r.after == 0 && !r.win_tap);
         cb_key_reset(&s, 0);
         cb_key_process(&s, CB_KEY_DOWN, keys[i], CB_MOD_COMMAND);
         r = cb_key_process(&s, CB_KEY_FLAGS, 55, 0);
-        assert(r.before == CB_MOD_CONTROL && !r.alt_tap); // 先松 Command
+        assert(r.before == CB_MOD_CONTROL && !r.win_tap); // 先松 Command
         r = cb_key_process(&s, CB_KEY_UP, keys[i], 0);
         assert(r.key == keys[i] && r.before == CB_MOD_CONTROL && r.after == 0);
         r = cb_key_process(&s, CB_KEY_DOWN, keys[i], CB_MOD_CONTROL);

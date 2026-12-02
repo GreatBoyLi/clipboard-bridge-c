@@ -2,6 +2,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #include "keyboard.h"
 #include "keyboard_map.h"
+#include "mac_hotkeys.h"
 #include "protocol.h"
 #include "scroll_engine.h"
 #include "multitouch.h"
@@ -44,6 +45,8 @@ static int context_active, wait_neutral;
 static int cmd_tab_windows = 1;
 static int mac_cmd_tab_active;
 static pid_t previous_mac_pid;
+/* 在 Moonlight 里按下时交给 Mac 处理的快捷键（内置默认 + 配置文件）。 */
+static cb_mac_hotkeys mac_hotkeys;
 static int caps_enabled, caps_peer_ready;
 static cb_caps_hold caps_hold;
 typedef struct { unsigned action; pid_t pid; uint64_t time; } caps_request;
@@ -114,6 +117,38 @@ static void post_key(CGEventTapProxy proxy, unsigned short key, int down, unsign
     CGEventSetFlags(event, mapped_flags(mods));
     post_event(proxy, event);
     CFRelease(event);
+}
+
+static void sync_mods(CGEventTapProxy proxy, unsigned wanted, CGEventFlags extras);
+
+static void tap_key(CGEventTapProxy proxy, unsigned short key, unsigned mods, CGEventFlags extras)
+{
+    sync_mods(proxy, mods, extras);
+    post_key(proxy, key, 1, mods);
+    post_key(proxy, key, 0, mods);
+}
+
+/* 需要连续多个按键才能完成的 Mac 习惯，按顺序发送给 Windows。 */
+static void run_macro(CGEventTapProxy proxy, int macro, CGEventFlags extras)
+{
+    switch (macro) {
+    case CB_MACRO_DELETE_LINE_START:
+        tap_key(proxy, CB_MAC_HOME, CB_MOD_SHIFT, extras);
+        tap_key(proxy, CB_MAC_BACKSPACE, 0, extras);
+        break;
+    case CB_MACRO_DELETE_LINE_END:
+        tap_key(proxy, CB_MAC_END, CB_MOD_SHIFT, extras);
+        tap_key(proxy, CB_MAC_FWD_DELETE, 0, extras);
+        break;
+    case CB_MACRO_MINIMIZE:
+        /* Alt+Space 打开窗口菜单，N 为「最小化」（中英文 Windows 相同）。 */
+        tap_key(proxy, CB_MAC_SPACE, CB_MOD_OPTION, extras);
+        tap_key(proxy, CB_MAC_N, 0, extras);
+        break;
+    default:
+        break;
+    }
+    sync_mods(proxy, 0, extras);
 }
 
 /* 先释放多余修饰键，再按下需要的键，避免生成 Alt+Ctrl+Insert 等错误组合。 */
@@ -275,6 +310,54 @@ static void queue_touch_navigation(unsigned short key, pid_t pid)
     }
 }
 
+#ifndef NSRunningApplication
+static void post_system_key(CGKeyCode key, int down, CGEventFlags flags, int is_flags_changed)
+{
+    CGEventRef ev = CGEventCreateKeyboardEvent(NULL, key, down != 0);
+    if (!ev) return;
+    if (is_flags_changed) CGEventSetType(ev, kCGEventFlagsChanged);
+    CGEventSetFlags(ev, flags);
+    CGEventSetIntegerValueField(ev, kCGEventSourceUserData, CB_SYNTHETIC_KEY_TAG);
+    CGEventPost(kCGHIDEventTap, ev);
+    CFRelease(ev);
+}
+
+static pid_t front_process_pid(void)
+{
+    pid_t pid = 0;
+    ProcessSerialNumber psn = {0, 0};
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (GetFrontProcess(&psn) != noErr || GetProcessPID(&psn, &pid) != noErr) pid = 0;
+#pragma clang diagnostic pop
+    return pid;
+}
+
+/*
+ * 把前台让给无窗口的 Clipboard Bridge 菜单栏应用：Moonlight 画面不切走，
+ * 但会立刻解除「捕获系统快捷键」。成功返回菜单栏应用的 PID，否则返回 0。
+ */
+static pid_t yield_moonlight_focus(void)
+{
+    NSArray<NSRunningApplication *> *helpers =
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"net.greatboyli.clipboardbridge"];
+    if (helpers.count == 0) return 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [helpers.firstObject activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+    for (int i = 0; i < 16; ++i) {
+        if (foreground_moonlight() == 0) {
+            /* 留出约 15ms 给 Moonlight 完成 resignActive 并解除快捷键捕获。 */
+            usleep(15000);
+            return helpers.firstObject.processIdentifier;
+        }
+        usleep(5000);
+    }
+    return 0;
+}
+#endif
+
 #ifndef cb_activate_mac_app
 #ifdef NSRunningApplication
 static void cb_activate_mac_app(pid_t moonlight_pid, int reverse, pid_t preferred_pid)
@@ -298,17 +381,6 @@ static int try_activate_mac_pid(pid_t pid, pid_t exclude_pid)
 #pragma clang diagnostic pop
 }
 
-static void post_system_key(CGKeyCode key, int down, CGEventFlags flags, int is_flags_changed)
-{
-    CGEventRef ev = CGEventCreateKeyboardEvent(NULL, key, down != 0);
-    if (!ev) return;
-    if (is_flags_changed) CGEventSetType(ev, kCGEventFlagsChanged);
-    CGEventSetFlags(ev, flags);
-    CGEventSetIntegerValueField(ev, kCGEventSourceUserData, CB_SYNTHETIC_KEY_TAG);
-    CGEventPost(kCGHIDEventTap, ev);
-    CFRelease(ev);
-}
-
 /*
  * Moonlight 开启「捕获系统快捷键」时会锁定 Command+Tab（这是 Option->Win 转发必需的）。
  * 切回 Mac 模式时：先将焦点让给无窗口的 Clipboard Bridge 菜单栏应用，使 Moonlight
@@ -319,25 +391,7 @@ static void cb_activate_mac_app(pid_t moonlight_pid, int reverse, pid_t preferre
 {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         @autoreleasepool {
-            int yielded = 0;
-            NSArray<NSRunningApplication *> *helpers =
-                [NSRunningApplication runningApplicationsWithBundleIdentifier:@"net.greatboyli.clipboardbridge"];
-            if (helpers.count > 0) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                [helpers.firstObject activateWithOptions:NSApplicationActivateIgnoringOtherApps];
-#pragma clang diagnostic pop
-                for (int i = 0; i < 16; ++i) {
-                    if (foreground_moonlight() == 0) {
-                        yielded = 1;
-                        break;
-                    }
-                    usleep(5000);
-                }
-            }
-            if (yielded) {
-                /* 留出约 15ms 给 Moonlight 完成 resignActive 并解除快捷键捕获。 */
-                usleep(15000);
+            if (yield_moonlight_focus() > 0) {
                 CGEventFlags tab_flags = kCGEventFlagMaskCommand |
                     (reverse ? kCGEventFlagMaskShift : 0);
                 int cmd_still_down = (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) &
@@ -381,6 +435,71 @@ static void cb_activate_mac_app(pid_t moonlight_pid, int reverse, pid_t preferre
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
                 [finders.firstObject activateWithOptions:NSApplicationActivateIgnoringOtherApps];
 #pragma clang diagnostic pop
+            }
+        }
+    });
+}
+#endif
+#endif
+
+#ifndef cb_mac_hotkey_action
+#ifdef NSRunningApplication
+static void cb_mac_hotkey_action(pid_t moonlight_pid, uint16_t key, CGEventFlags flags, const char *bundle)
+{
+    (void)moonlight_pid;
+    (void)key;
+    (void)flags;
+    (void)bundle;
+}
+#else
+/*
+ * 留给 Mac 的快捷键：
+ *   - bundle 非空：直接打开并切到该 Mac 应用（已运行时会重新打开主窗口）；
+ *   - bundle 为空：先让 Moonlight 交出键盘焦点（画面不切走），再把快捷键重新发给 macOS，
+ *     这样 Spotlight、系统截图和第三方软件的全局快捷键都能收到。
+ *     对方程序关闭后若焦点回到无窗口的菜单栏应用，再自动切回 Moonlight。
+ */
+static void cb_mac_hotkey_action(pid_t moonlight_pid, uint16_t key, CGEventFlags flags, const char *bundle)
+{
+    NSString *bundle_id = bundle && bundle[0] ? [NSString stringWithUTF8String:bundle] : nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        @autoreleasepool {
+            if (bundle_id) {
+                NSURL *url = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:bundle_id];
+                if (!url) {
+                    fprintf(stderr, "Mac app not installed: %s\n", bundle_id.UTF8String);
+                    return;
+                }
+                NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+                config.activates = YES;
+                [[NSWorkspace sharedWorkspace] openApplicationAtURL:url configuration:config
+                    completionHandler:^(NSRunningApplication *app, NSError *error) {
+                        (void)app;
+                        if (error) fprintf(stderr, "Cannot open Mac app: %s\n", bundle_id.UTF8String);
+                    }];
+                return;
+            }
+            pid_t helper = yield_moonlight_focus();
+            post_system_key(key, 1, flags, 0);
+            post_system_key(key, 0, flags, 0);
+            if (helper <= 0 || moonlight_pid <= 0) return;
+            /* 最多观察 2 分钟：焦点先离开菜单栏应用（如 Spotlight、截图软件），
+             * 之后又回到菜单栏应用时，说明对方已关闭，自动切回 Moonlight。 */
+            int saw_other = 0;
+            for (int i = 0; i < 1200; ++i) {
+                usleep(100000);
+                pid_t front = front_process_pid();
+                if (front == moonlight_pid) return;
+                if (front != helper && front > 0) saw_other = 1;
+                else if (front == helper && saw_other) {
+                    NSRunningApplication *moonlight =
+                        [NSRunningApplication runningApplicationWithProcessIdentifier:moonlight_pid];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                    [moonlight activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+                    return;
+                }
             }
         }
     });
@@ -644,8 +763,7 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
             if (!(physical & CB_MOD_COMMAND)) {
                 mac_cmd_tab_active = 0;
                 state.raw_mods = physical;
-                state.command_used = 0;
-                state.command_alt = 0;
+                state.command_mode = CB_CMD_IDLE;
                 wait_neutral = (physical != 0);
             }
             return NULL;
@@ -658,37 +776,53 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
                 printf("Hotkey toggled Command+Tab mode: %s.\n",
                     cmd_tab_windows ? "Windows (Alt+Tab)" : "macOS (native)");
             }
-            state.held[CB_MAC_TAB] = (cb_held_key){1, 0, 1, CB_MAC_TAB, 0};
+            state.option_used = 1;
+            state.held[CB_MAC_TAB] = (cb_held_key){.down = 1, .suppress = 1, .output = CB_MAC_TAB};
             return NULL;
         }
         /* 关闭 Windows 切换模式时，让 Moonlight 让出前台锁并唤起 macOS 原生应用切换栏。 */
         if (!cmd_tab_windows && type == kCGEventKeyDown && key == CB_MAC_TAB &&
             (physical == CB_MOD_COMMAND || physical == (CB_MOD_COMMAND | CB_MOD_SHIFT))) {
-            state.command_used = 1;
-            state.command_alt = 0;
+            state.command_mode = CB_CMD_USED;
             sync_mods(proxy, 0, 0);
             mac_cmd_tab_active = 1;
             cb_activate_mac_app(target_pid, (physical & CB_MOD_SHIFT) != 0, previous_mac_pid);
             return NULL;
         }
+        /* 留给 Mac 的快捷键（⌘Space、⌥A、⇧⌘3/4/5、⇧⌘W、⇧⌘E 及配置文件中的组合）：不发给 Windows。 */
+        if (type == kCGEventKeyDown && key < CB_KEY_COUNT) {
+            const cb_mac_hotkey *hotkey = cb_hotkeys_find(&mac_hotkeys, key, physical);
+            if (hotkey) {
+                if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) == 0) {
+                    if (debug_enabled) fprintf(stderr, "[keyboard] Mac hotkey key=%u mods=%u\n", key, physical);
+                    sync_mods(proxy, 0, 0);
+                    cb_mac_hotkey_action(target_pid, key,
+                        flags & (kCGEventFlagMaskControl | kCGEventFlagMaskAlternate |
+                                 kCGEventFlagMaskCommand | kCGEventFlagMaskShift),
+                        hotkey->bundle);
+                }
+                if (physical & CB_MOD_OPTION) state.option_used = 1;
+                if (physical & CB_MOD_COMMAND) state.command_mode = CB_CMD_USED;
+                state.held[key] = (cb_held_key){.down = 1, .suppress = 1, .output = key};
+                return NULL;
+            }
+        }
         int kind = type == kCGEventFlagsChanged ? CB_KEY_FLAGS :
                    type == kCGEventKeyDown ? CB_KEY_DOWN : CB_KEY_UP;
         cb_key_result result = cb_key_process(&state, kind, key, physical);
         if (debug_enabled && debug_events < 80 &&
-            (type == kCGEventFlagsChanged || result.paste_request ||
-             (physical & CB_MOD_COMMAND &&
-              (key == CB_MAC_A || key == CB_MAC_C || key == CB_MAC_Z ||
-               key == CB_MAC_S || key == CB_MAC_F || key == CB_MAC_X ||
-               key == CB_MAC_T || key == CB_MAC_R)))) {
+            (type == kCGEventFlagsChanged || result.paste_request || result.macro ||
+             (physical & (CB_MOD_COMMAND | CB_MOD_OPTION)))) {
             ++debug_events;
-            fprintf(stderr, "[keyboard] type=%d key=%u mods=%u output=%u before=%u after=%u paste=%d\n",
-                kind, key, physical, result.key, result.before, result.after, result.paste_request);
+            fprintf(stderr, "[keyboard] type=%d key=%u mods=%u output=%u before=%u after=%u paste=%d macro=%d\n",
+                kind, key, physical, result.key, result.before, result.after, result.paste_request, result.macro);
         }
         /* 丢弃设备相关左右位，只保留 Caps Lock、Fn 和数字键盘属性。 */
         CGEventFlags extras = flags & (kCGEventFlagMaskAlphaShift |
             kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad);
         if (capture_caps) extras &= ~kCGEventFlagMaskAlphaShift;
         sync_mods(proxy, result.before, extras);
+        if (result.macro) run_macro(proxy, result.macro, extras);
         if (result.paste_request) {
             int notify_paste = 0;
             pthread_mutex_lock(&mutex);
@@ -714,9 +848,9 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
             }
         }
         sync_mods(proxy, result.after, extras);
-        if (result.alt_tap) {
-            /* 只有未参与组合的独立 Command 才补发 Alt 点击。 */
-            sync_mods(proxy, result.after | CB_MOD_OPTION, extras);
+        if (result.win_tap) {
+            /* 只有未参与组合的独立 Option 才补发一次 Win 点击（打开开始菜单）。 */
+            sync_mods(proxy, result.after | CB_MOD_COMMAND, extras);
             sync_mods(proxy, result.after, extras);
         }
         /* 原始事件已转换并按顺序投递，不能再让 Moonlight 收到第二份。 */
@@ -845,6 +979,57 @@ static void close_wake_pipe(void)
     if (wake_pipe[1] >= 0) { close(wake_pipe[1]); wake_pipe[1] = -1; }
 }
 
+static const char mac_hotkeys_template[] =
+    "# Clipboard Bridge：在 Moonlight 里按下时交给 Mac 处理、不发给 Windows 的快捷键。\n"
+    "# 内置默认（无需填写）：cmd+space、opt+a、shift+cmd+3/4/5、\n"
+    "#   shift+cmd+w = com.tencent.xinWeChat（微信）、shift+cmd+e = com.tencent.qq（QQ）\n"
+    "#\n"
+    "# 写法（每行一个，修改后断开再连接生效）：\n"
+    "#   组合键                    交给 macOS（Spotlight、截图软件等全局快捷键）\n"
+    "#   组合键 = 应用 Bundle ID   打开并切到该 Mac 应用\n"
+    "#   !组合键                   取消该组合，改为发给 Windows\n"
+    "# 修饰键：cmd shift opt ctrl（也可写 ⌘ ⇧ ⌥ ⌃），按键：a-z 0-9 space tab f1-f12 left right up down 等\n"
+    "# 查看应用 Bundle ID：终端运行 osascript -e 'id of app \"微信\"'\n"
+    "#\n"
+    "# 示例：\n"
+    "# ctrl+cmd+a\n"
+    "# shift+cmd+d = com.tencent.WeWorkMac\n"
+    "# !opt+a\n";
+
+/* 读取内置默认与配置文件；文件不存在时写入带说明的模板。 */
+static void load_mac_hotkeys(void)
+{
+    cb_hotkeys_defaults(&mac_hotkeys);
+    const char *custom = getenv("CB_MAC_HOTKEYS");
+    char path[1024];
+    if (custom && *custom) {
+        snprintf(path, sizeof(path), "%s", custom);
+    } else {
+        const char *home = getenv("HOME");
+        if (!home || !*home) return;
+        snprintf(path, sizeof(path), "%s/.config/clipboard-bridge/mac-hotkeys.conf", home);
+    }
+    FILE *file = fopen(path, "r");
+    if (!file) {
+        if (!custom) {
+            FILE *created = fopen(path, "wx");
+            if (created) {
+                fputs(mac_hotkeys_template, created);
+                fclose(created);
+            }
+        }
+        return;
+    }
+    char line[256];
+    unsigned number = 0;
+    while (fgets(line, sizeof(line), file)) {
+        ++number;
+        if (cb_hotkeys_apply_line(&mac_hotkeys, line) != 0)
+            fprintf(stderr, "mac-hotkeys.conf line %u ignored (invalid format).\n", number);
+    }
+    fclose(file);
+}
+
 int cb_keyboard_init(int redo_shift_z)
 {
     if (running) return 0;
@@ -867,6 +1052,7 @@ int cb_keyboard_init(int redo_shift_z)
     const char *cmd_tab_option = getenv("CB_CMD_TAB_WIN");
     cmd_tab_windows = !(cmd_tab_option && strcmp(cmd_tab_option, "0") == 0);
     mac_cmd_tab_active = 0;
+    load_mac_hotkeys();
     smooth_peer_ready = 0;
     scroll_in_flight = 0;
     scroll_head = scroll_count = 0;

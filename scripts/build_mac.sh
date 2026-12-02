@@ -32,6 +32,7 @@ clang \
   src/net.c \
   src/platform_macos.m \
   src/keyboard_map.c \
+  src/mac_hotkeys.c \
   src/keyboard_macos.m \
   src/multitouch_macos.m \
   src/caps_hid_macos.m \
