@@ -27,6 +27,7 @@ typedef int cb_socklen;
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -337,6 +338,15 @@ cb_socket cb_net_listen(const char *address, const char *port)
     return listener;
 }
 
+static void enable_tcp_nodelay(cb_socket socket)
+{
+    int enabled = 1;
+    (void)setsockopt(
+        socket, IPPROTO_TCP, TCP_NODELAY,
+        (const char *)&enabled, sizeof(enabled)
+    );
+}
+
 cb_socket cb_net_accept(cb_socket listener)
 {
     cb_socket connection = accept(listener, NULL, NULL);
@@ -350,6 +360,7 @@ cb_socket cb_net_accept(cb_socket listener)
         return CB_INVALID;
     }
 
+    enable_tcp_nodelay(connection);
     return connection;
 }
 
@@ -424,6 +435,7 @@ cb_socket cb_net_connect(
             continue;
         }
 
+        enable_tcp_nodelay(connection);
         break;
     }
 
@@ -539,3 +551,209 @@ int cb_net_write(
      */
     return transfer(socket, (void *)buffer, length, timeout_ms, 1);
 }
+
+static int is_wildcard_address(const struct addrinfo *a)
+{
+    if (a->ai_family == AF_INET) {
+        const struct sockaddr_in *v4 = (const struct sockaddr_in *)a->ai_addr;
+        return v4->sin_addr.s_addr == htonl(INADDR_ANY);
+    }
+    if (a->ai_family == AF_INET6) {
+        const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *)a->ai_addr;
+        const unsigned char zero[16] = {0};
+        return memcmp(&v6->sin6_addr, zero, sizeof(zero)) == 0;
+    }
+    return 0;
+}
+
+cb_socket cb_net_udp_bind(
+    const char *address,
+    const char *port,
+    uint16_t *bound_port
+)
+{
+    struct addrinfo hints;
+    struct addrinfo *addresses = NULL;
+
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+
+    if (getaddrinfo(address, port, &hints, &addresses) != 0) {
+        return CB_INVALID;
+    }
+
+    cb_socket sock = CB_INVALID;
+    for (struct addrinfo *a = addresses; a != NULL; a = a->ai_next) {
+        if (is_wildcard_address(a)) {
+            continue;
+        }
+        sock = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (sock == CB_INVALID) {
+            continue;
+        }
+#ifdef _WIN32
+        int enabled = 1;
+        (void)setsockopt(
+            sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+            (const char *)&enabled, sizeof(enabled)
+        );
+#endif
+        if (prepare_socket(sock) != 0 ||
+            bind(sock, a->ai_addr, (cb_socklen)a->ai_addrlen) != 0) {
+            cb_net_close(sock);
+            sock = CB_INVALID;
+            continue;
+        }
+        if (bound_port != NULL) {
+            struct sockaddr_storage actual;
+            cb_socklen actual_len = (cb_socklen)sizeof(actual);
+            if (getsockname(sock, (struct sockaddr *)&actual, &actual_len) == 0) {
+                if (actual.ss_family == AF_INET) {
+                    *bound_port = ntohs(((const struct sockaddr_in *)&actual)->sin_port);
+                } else if (actual.ss_family == AF_INET6) {
+                    *bound_port = ntohs(((const struct sockaddr_in6 *)&actual)->sin6_port);
+                } else {
+                    *bound_port = 0;
+                }
+            } else {
+                *bound_port = 0;
+            }
+        }
+        break;
+    }
+
+    freeaddrinfo(addresses);
+    return sock;
+}
+
+cb_socket cb_net_udp_connect(const char *address, const char *port)
+{
+    struct addrinfo hints;
+    struct addrinfo *addresses = NULL;
+
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_flags = AI_NUMERICSERV;
+
+    if (getaddrinfo(address, port, &hints, &addresses) != 0) {
+        return CB_INVALID;
+    }
+
+    cb_socket sock = CB_INVALID;
+    for (struct addrinfo *a = addresses; a != NULL; a = a->ai_next) {
+        sock = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (sock == CB_INVALID) {
+            continue;
+        }
+        if (prepare_socket(sock) != 0 ||
+            connect(sock, a->ai_addr, (cb_socklen)a->ai_addrlen) != 0) {
+            cb_net_close(sock);
+            sock = CB_INVALID;
+            continue;
+        }
+        break;
+    }
+
+    freeaddrinfo(addresses);
+    return sock;
+}
+
+int cb_net_udp_send(cb_socket socket, const void *buffer, size_t length)
+{
+    if (socket == CB_INVALID || length > (size_t)INT_MAX) {
+        return -1;
+    }
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags = MSG_NOSIGNAL;
+#endif
+#ifdef _WIN32
+    int sent = send(socket, (const char *)buffer, (int)length, flags);
+    return sent == (int)length ? 0 : -1;
+#else
+    ssize_t sent = send(socket, (const char *)buffer, length, flags);
+    return sent == (ssize_t)length ? 0 : -1;
+#endif
+}
+
+int cb_net_udp_recv(cb_socket socket, void *buffer, size_t length)
+{
+    if (socket == CB_INVALID || length > (size_t)INT_MAX) {
+        return -1;
+    }
+#ifdef _WIN32
+    int received = recv(socket, (char *)buffer, (int)length, 0);
+#else
+    ssize_t received = recv(socket, (char *)buffer, length, 0);
+#endif
+    if (received > 0) {
+        return (int)received;
+    }
+    if (received == 0) {
+        return 0;
+    }
+    int error = socket_error();
+    if (would_block(error) || interrupted(error)) {
+        return 0;
+    }
+#ifdef _WIN32
+    /* Windows UDP 收到 ICMP Port Unreachable 时可能报 WSAECONNRESET，忽略单次错包。 */
+    if (error == WSAECONNRESET) {
+        return 0;
+    }
+#endif
+    return -1;
+}
+
+#ifndef _WIN32
+int cb_net_wait_wake(cb_socket socket, int wake_fd, unsigned timeout_ms)
+{
+    if (socket == CB_INVALID) {
+        return -1;
+    }
+    if (wake_fd < 0 || wake_fd >= FD_SETSIZE) {
+        return cb_net_wait(socket, 0, timeout_ms);
+    }
+    if (socket < 0 || socket >= FD_SETSIZE) {
+        return -1;
+    }
+
+    uint64_t deadline = cb_net_now() + timeout_ms;
+    int max_fd = socket > wake_fd ? socket : wake_fd;
+
+    for (;;) {
+        fd_set ready;
+        FD_ZERO(&ready);
+        FD_SET(socket, &ready);
+        FD_SET(wake_fd, &ready);
+
+        unsigned remaining = time_left(deadline);
+        struct timeval timeout;
+        timeout.tv_sec = (long)(remaining / 1000);
+        timeout.tv_usec = (long)(remaining % 1000) * 1000;
+
+        int count = select(max_fd + 1, &ready, NULL, NULL, &timeout);
+        if (count > 0) {
+            if (FD_ISSET(socket, &ready)) {
+                return 1;
+            }
+            if (FD_ISSET(wake_fd, &ready)) {
+                return 2;
+            }
+            return 0;
+        }
+        if (count == 0) {
+            return 0;
+        }
+        if (!interrupted(socket_error())) {
+            return -1;
+        }
+        if (time_left(deadline) == 0) {
+            return 0;
+        }
+    }
+}
+#endif

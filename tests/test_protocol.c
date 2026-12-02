@@ -132,6 +132,16 @@ int main(void)
     cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)<0);
     original.length=1;original.sequence=1;
     cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)<0);
+    /* 新平滑滚动协议消息头：严格校验长度与零序号。 */
+    original=(cb_header){CB_SMOOTH_SCROLL_CAPS,0,12};
+    cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)==0);
+    original.length=11;cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)<0);
+    original=(cb_header){CB_SMOOTH_SCROLL_EVENT,0,12};
+    cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)==0);
+    original.sequence=1;cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)<0);
+    original=(cb_header){CB_SMOOTH_SCROLL_UDP_OK,0,0};
+    cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)==0);
+    original.length=1;cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)<0);
     /* 新文件消息边界：拒绝空块、过大清单、零序号和损坏校验长度。 */
     original=(cb_header){CB_FILES_BEGIN,1,4};
     cb_encode_header(wire,&original);assert(cb_decode_header(wire,&decoded)==0);

@@ -73,7 +73,10 @@ enum {
     CB_FILES_BEGIN = 15, /* 非零剪贴板序号；文件/目录清单，最多 256 KiB；旧版基本名称或新版相对路径树 */
     CB_FILES_CHUNK = 16, /* 同一序号，最多 16 KiB，依清单顺序拼接 */
     CB_FILES_CREDIT = 17, /* BEGIN 和每块的确认，允许发送下一块 */
-    CB_FILES_END = 18 /* 每文件 4 字节 CRC32；发布剪贴板后才 ACK */
+    CB_FILES_END = 18, /* 每文件 4 字节 CRC32；发布剪贴板后才 ACK */
+    CB_SMOOTH_SCROLL_CAPS = 19, /* seq=0，12 字节：8 字节 UDP token + 2 字节端口 + 标志 + 保留 */
+    CB_SMOOTH_SCROLL_EVENT = 20, /* seq=0，12 字节：TCP 回退平滑滚动事件 */
+    CB_SMOOTH_SCROLL_UDP_OK = 21 /* seq=0，空正文：Windows 已收到有效 UDP 探测 */
 };
 
 /*

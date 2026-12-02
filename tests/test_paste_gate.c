@@ -65,7 +65,11 @@ int cb_platform_poll(char **text, size_t *n) {
 }
 int cb_platform_set(const char *text, size_t n) { (void)text; (void)n; return 0; }
 int cb_platform_random(unsigned char *out, size_t n) { memset(out, 0, n); return 0; }
-unsigned cb_keyboard_scroll_lines(void) { return 0; }
+void cb_keyboard_scroll_ready(int ready) { (void)ready; }
+void cb_keyboard_scroll_udp_set(int fd, const unsigned char token[CB_SCROLL_TOKEN_SIZE], int active) { (void)fd; (void)token; (void)active; }
+int cb_keyboard_scroll_take(cb_scroll_event *out) { (void)out; return 0; }
+int cb_keyboard_wake_fd(void) { return -1; }
+void cb_keyboard_wake_drain(void) { }
 int cb_keyboard_init(int m) { (void)m; return 0; }
 void cb_keyboard_close(void) { }
 void cb_keyboard_connected(int value) { active = value; }

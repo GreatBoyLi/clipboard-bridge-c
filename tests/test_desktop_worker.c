@@ -20,7 +20,11 @@ int cb_keyboard_caps_enabled(void) {return 0;}
 void cb_keyboard_caps_ready(int ready) {(void)ready;}
 unsigned cb_keyboard_caps_take(void) {return 0;}
 int cb_keyboard_take_paste(void) {return 0;}
-unsigned cb_keyboard_scroll_lines(void) {return 0;}
+void cb_keyboard_scroll_ready(int ready) {(void)ready;}
+void cb_keyboard_scroll_udp_set(int fd,const unsigned char token[CB_SCROLL_TOKEN_SIZE],int active) {(void)fd;(void)token;(void)active;}
+int cb_keyboard_scroll_take(cb_scroll_event *out) {(void)out;return 0;}
+int cb_keyboard_wake_fd(void) {return -1;}
+void cb_keyboard_wake_drain(void) {}
 void cb_keyboard_finish_paste(int success) {(void)success;assert(0);}
 #endif
 int main(int argc,char **argv) {return cb_worker_main(argc,argv);}

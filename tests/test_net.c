@@ -91,6 +91,26 @@ int main(void)
 
     cb_net_close(client);
     cb_net_close(listener);
+
+    /* UDP 快车道：拒绝通配监听，并验证本地回环单包非阻塞收发。 */
+    uint16_t udp_port = 0;
+    assert(cb_net_udp_bind("0.0.0.0", "0", &udp_port) == CB_INVALID);
+    assert(cb_net_udp_bind("::", "0", &udp_port) == CB_INVALID);
+    cb_socket udp_server = cb_net_udp_bind("127.0.0.1", "0", &udp_port);
+    assert(udp_server != CB_INVALID && udp_port != 0);
+    char udp_port_str[16];
+    snprintf(udp_port_str, sizeof(udp_port_str), "%u", (unsigned)udp_port);
+    cb_socket udp_client = cb_net_udp_connect("127.0.0.1", udp_port_str);
+    assert(udp_client != CB_INVALID);
+    assert(cb_net_udp_send(udp_client, "CBS2test", 8) == 0);
+    assert(cb_net_wait(udp_server, 0, 1000) == 1);
+    char udp_buf[16];
+    assert(cb_net_udp_recv(udp_server, udp_buf, sizeof(udp_buf)) == 8);
+    assert(memcmp(udp_buf, "CBS2test", 8) == 0);
+    assert(cb_net_udp_recv(udp_server, udp_buf, sizeof(udp_buf)) == 0);
+    cb_net_close(udp_client);
+    cb_net_close(udp_server);
+
     cb_net_cleanup();
 
     puts("Network tests passed");

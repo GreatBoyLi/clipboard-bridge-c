@@ -137,7 +137,7 @@ static NSUserDefaults *menu_preferences(void) {return NSUserDefaults.standardUse
     [self add:@"生成并导出配对密钥…" action:@selector(exportPairing:) enabled:!self.quitting];
     [self add:@"主机与配对…" action:@selector(configure:) enabled:!self.quitting];
     [self.menu addItem:[NSMenuItem separatorItem]];
-    NSArray *labels=@[@"键盘快捷键映射",@"Caps Lock 短按/长按",@"三指前进/后退",@"两指滚动行数控制"];
+    NSArray *labels=@[@"键盘快捷键映射",@"Caps Lock 短按/长按",@"三指前进/后退",@"两指平滑滚动"];
     NSArray *keys=@[@"keyboard",@"caps",@"three",@"scroll"];
     for(NSUInteger i=0;i<keys.count;i++) {
         NSMenuItem *entry=[[NSMenuItem alloc] initWithTitle:labels[i] action:@selector(toggle:) keyEquivalent:@""];

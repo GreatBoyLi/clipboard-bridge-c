@@ -74,6 +74,8 @@
 static volatile sig_atomic_t stop_requested = 0;
 static int scroll_enabled;
 static int desktop_control;
+static const char *session_address;
+static const char *session_port;
 static int should_stop(void) {
     if(desktop_control && cb_desktop_stop_requested()) stop_requested=1;
     return stop_requested!=0;
@@ -95,7 +97,7 @@ static void print_usage(const char *program)
         "  %s --generate-key PATH\n"
         "\n"
         "Listen for a connection:\n"
-        "  %s --listen IP --key-file PATH [--port PORT] [--scroll-lines]\n"
+        "  %s --listen IP --key-file PATH [--port PORT] [--scroll-lines|--smooth-scroll]\n"
         "\n"
         "Connect to another device:\n"
         "  %s --connect HOST --key-file PATH [--port PORT] [--keyboard] [--redo ctrl-y|ctrl-shift-z]\n"
@@ -503,9 +505,12 @@ static void run_session(cb_socket connection)
     int caps_requested=0,caps_ready=0;
     uint32_t caps_outgoing=0,caps_incoming=0,caps_pending=0;
     uint64_t caps_deadline=0;
-    int scroll_peer_ready=0;
-    unsigned last_lines=0;
-    uint64_t scroll_sent=0;
+    int scroll_peer_ready = 0;
+    int scroll_udp_confirmed = 0;
+    int scroll_udp_probes = 0;
+    uint64_t scroll_udp_probe_at = 0;
+    cb_socket scroll_udp_sock = CB_INVALID;
+    unsigned char scroll_udp_token[CB_SCROLL_TOKEN_SIZE] = {0};
 
     uint32_t outgoing_sequence = 0;
     uint32_t incoming_sequence = 0;
@@ -521,13 +526,28 @@ static void run_session(cb_socket connection)
      */
     cb_platform_reset();
     cb_keyboard_connected(1);
+    cb_keyboard_scroll_ready(0);
+    cb_keyboard_scroll_udp_set(-1, NULL, 0);
 
     cb_keyboard_caps_ready(0);
     if(cb_keyboard_caps_enabled()) {
         if(send_frame(connection,CB_CAPS_ENABLE,0,NULL,0)!=0) goto session_done;
         caps_requested=1;
     }
-    if(scroll_enabled && send_frame(connection,CB_SCROLL_CAPS,0,NULL,0)!=0) goto session_done;
+    if(scroll_enabled) {
+        unsigned char win_token[CB_SCROLL_TOKEN_SIZE] = {0};
+        uint16_t udp_port = 0;
+        if (cb_platform_random(win_token, sizeof(win_token)) != 0 ||
+            !cb_scroll_token_nonzero(win_token)) {
+            win_token[0] = 0x5a;
+            win_token[7] = 0xa5;
+        }
+        cb_scroll_session_begin(session_address, session_port, win_token, &udp_port);
+        unsigned char caps_body[CB_SCROLL_CAPS_BODY_SIZE];
+        cb_scroll_encode_caps(caps_body, win_token, udp_port, CB_SCROLL_CAP_SMOOTH);
+        if (send_frame(connection, CB_SMOOTH_SCROLL_CAPS, 0, caps_body, sizeof(caps_body)) != 0)
+            goto session_done;
+    }
     puts("Connected and authenticated. Clipboard synchronization active.");
 
     while (!should_stop()) {
@@ -553,8 +573,22 @@ static void run_session(cb_socket connection)
         if(file_rx.directory && now>=files_receiving_deadline) {
             fprintf(stderr,"File transfer progress timed out.\n");break;
         }
-        int ready = cb_net_wait(connection, 0,
-            ((sending_image && chunk_ready) || (files_sending && files_chunk_ready)) ? 0 : POLL_MS);
+        unsigned wait_ms =
+            ((sending_image && chunk_ready) || (files_sending && files_chunk_ready)) ? 0u : POLL_MS;
+        int ready;
+#ifndef _WIN32
+        int wake_fd = cb_keyboard_wake_fd();
+        if (wake_fd >= 0) {
+            ready = cb_net_wait_wake(connection, wake_fd, wait_ms);
+            if (ready == 2) {
+                cb_keyboard_wake_drain();
+                ready = 0;
+            }
+        } else
+#endif
+        {
+            ready = cb_net_wait(connection, 0, wait_ms);
+        }
 
         if (ready < 0) {
             break;
@@ -745,18 +779,71 @@ static void run_session(cb_socket connection)
                 break;
 
             case CB_SCROLL_CAPS:
+            case CB_SCROLL_LINES:
+                /* 旧版系统行数控制已由 120Hz 平滑滚动引擎替代；忽略旧消息以防误断开。 */
+                break;
+            case CB_SMOOTH_SCROLL_CAPS:
 #ifdef __APPLE__
-                scroll_peer_ready=1;
+                {
+                    uint16_t udp_port = 0;
+                    uint8_t cap_flags = 0;
+                    if (cb_scroll_decode_caps(data, scroll_udp_token, &udp_port, &cap_flags) != 0 ||
+                        (cap_flags & CB_SCROLL_CAP_SMOOTH) == 0) {
+                        valid = 0;
+                    } else {
+                        scroll_peer_ready = 1;
+                        cb_keyboard_scroll_ready(1);
+                        if (scroll_udp_sock != CB_INVALID) {
+                            cb_keyboard_scroll_udp_set(-1, NULL, 0);
+                            cb_net_close(scroll_udp_sock);
+                            scroll_udp_sock = CB_INVALID;
+                        }
+                        scroll_udp_confirmed = 0;
+                        scroll_udp_probes = 0;
+                        if (udp_port != 0 && session_address != NULL) {
+                            char port_buf[16];
+                            snprintf(port_buf, sizeof(port_buf), "%u", (unsigned)udp_port);
+                            scroll_udp_sock = cb_net_udp_connect(session_address, port_buf);
+                            if (scroll_udp_sock != CB_INVALID) {
+                                cb_scroll_event probe = {0, 0, CB_SCROLL_PHASE_PROBE};
+                                unsigned char pkt[CB_SCROLL_UDP_SIZE];
+                                cb_scroll_encode_udp(pkt, scroll_udp_token, 0, &probe);
+                                (void)cb_net_udp_send(scroll_udp_sock, pkt, sizeof(pkt));
+                                scroll_udp_probes = 1;
+                                scroll_udp_probe_at = cb_net_now();
+                            }
+                        }
+                        puts("Windows 120Hz smooth scroll engine ready.");
+                    }
+                }
 #else
-                valid=0;
+                valid = 0;
 #endif
                 break;
-            case CB_SCROLL_LINES:
-                if(!scroll_enabled || data[0]>5) valid=0;
-                else if(cb_scroll_set(data[0])!=0) {
-                    fprintf(stderr,"Scroll guard unavailable; stopping to restore settings.\n");
-                    valid=0;stop_requested=1;
+            case CB_SMOOTH_SCROLL_EVENT:
+                if (!scroll_enabled) {
+                    valid = 0;
+                } else {
+                    cb_scroll_event scroll_ev;
+                    if (cb_scroll_decode_event(data, &scroll_ev) != 0) {
+                        valid = 0;
+                    } else {
+                        cb_scroll_push(&scroll_ev);
+                    }
                 }
+                break;
+            case CB_SMOOTH_SCROLL_UDP_OK:
+#ifdef __APPLE__
+                if (!scroll_peer_ready) {
+                    valid = 0;
+                } else if (scroll_udp_sock != CB_INVALID && !scroll_udp_confirmed) {
+                    scroll_udp_confirmed = 1;
+                    cb_keyboard_scroll_udp_set((int)scroll_udp_sock, scroll_udp_token, 1);
+                    puts("Smooth scroll UDP fast path active.");
+                }
+#else
+                valid = 0;
+#endif
                 break;
             case CB_PONG:
                 break;
@@ -786,15 +873,31 @@ static void run_session(cb_socket connection)
                 caps_pending=caps_outgoing;last_sent=cb_net_now();caps_deadline=last_sent+IO_TIMEOUT_MS;
             }
         }
-        /* 只给声明支持的已认证 Windows 发送；不碰剪贴板 ACK 序号。
-         * 200ms 活跃续租，0 立即释放，守护端独立检测超时。 */
+        if(scroll_enabled && cb_scroll_take_udp_confirmed()) {
+            if(send_frame(connection,CB_SMOOTH_SCROLL_UDP_OK,0,NULL,0)!=0) break;
+            last_sent=cb_net_now();
+        }
+        /* UDP 探测最多重发 3 次；收到确认前和可靠 STOP 事件自动走 TCP_NODELAY。 */
         if(scroll_peer_ready) {
-            unsigned lines=cb_keyboard_scroll_lines();
             now=cb_net_now();
-            if(lines!=last_lines || (lines && now-scroll_sent>=200)) {
-                unsigned char body=(unsigned char)lines;
-                if(send_frame(connection,CB_SCROLL_LINES,0,&body,1)!=0) break;
-                last_lines=lines;scroll_sent=now;last_sent=now;
+            if(scroll_udp_sock!=CB_INVALID && !scroll_udp_confirmed &&
+               scroll_udp_probes<3 && now-scroll_udp_probe_at>=200u) {
+                cb_scroll_event probe={0,0,CB_SCROLL_PHASE_PROBE};
+                unsigned char pkt[CB_SCROLL_UDP_SIZE];
+                cb_scroll_encode_udp(pkt,scroll_udp_token,0,&probe);
+                (void)cb_net_udp_send(scroll_udp_sock,pkt,sizeof(pkt));
+                ++scroll_udp_probes;
+                scroll_udp_probe_at=now;
+            }
+            cb_scroll_event scroll_ev;
+            unsigned char body[CB_SCROLL_EVENT_BODY_SIZE];
+            int burst=0;
+            while(burst<32 && cb_keyboard_scroll_take(&scroll_ev)) {
+                cb_scroll_encode_event(body,&scroll_ev);
+                if(send_frame(connection,CB_SMOOTH_SCROLL_EVENT,0,body,sizeof(body))!=0)
+                    goto session_done;
+                last_sent=cb_net_now();
+                ++burst;
             }
         }
         /*
@@ -936,11 +1039,21 @@ static void run_session(cb_socket connection)
 
 session_done:
     cb_keyboard_caps_ready(0);
+    cb_keyboard_scroll_ready(0);
+    cb_keyboard_scroll_udp_set(-1, NULL, 0);
+    if (scroll_udp_sock != CB_INVALID) {
+        cb_net_close(scroll_udp_sock);
+        scroll_udp_sock = CB_INVALID;
+    }
+    (void)scroll_udp_confirmed;
+    (void)scroll_udp_probes;
+    (void)scroll_udp_probe_at;
+    (void)scroll_udp_token;
 #ifdef _WIN32
     if(caps_requested) cb_caps_remote_close();
 #endif
     (void)caps_incoming;
-    if(scroll_enabled) (void)cb_scroll_set(0);
+    if(scroll_enabled) cb_scroll_session_end();
     cb_keyboard_connected(0);
     free(queued_text);free(sending_image);free(receiving_image);
     cb_content_free(&queued_files);cb_file_tx_close(&file_tx);cb_file_rx_close(&file_rx);
@@ -1023,7 +1136,7 @@ int main(int argc, char **argv)
         if(strcmp(argv[i],"--desktop-control")==0 && !desktop_control) {
             desktop_control=1;continue;
         }
-        if(strcmp(argv[i],"--scroll-lines")==0 && !scroll_enabled) {
+        if((strcmp(argv[i],"--scroll-lines")==0 || strcmp(argv[i],"--smooth-scroll")==0) && !scroll_enabled) {
             scroll_enabled=1;continue;
         }
         if (strcmp(argv[i], "--keyboard") == 0 && !keyboard_enabled) {
@@ -1102,8 +1215,10 @@ int main(int argc, char **argv)
 
     cb_socket listener = CB_INVALID;
     int exit_code = 0;
+    session_address = address;
+    session_port = port;
     if(scroll_enabled && cb_scroll_init()!=0) {
-        fprintf(stderr,"Cannot start scroll setting guard; no setting changed.\n");
+        fprintf(stderr,"Cannot start Windows 120Hz smooth scroll engine.\n");
         exit_code=1;goto cleanup;
     }
 

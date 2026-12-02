@@ -117,4 +117,32 @@ uint64_t cb_net_now(void);
 /* 暂停指定毫秒数，用于重连间隔等场景。 */
 void cb_net_sleep(unsigned milliseconds);
 
+/*
+ * 绑定非阻塞 UDP 套接字，用于低延迟平滑滚动快车道。
+ * 与 cb_net_listen 相同，仅允许明确的数字 IP，拒绝通配地址。
+ * 成功时将实际绑定端口写入 bound_port（主机字节序）。
+ */
+cb_socket cb_net_udp_bind(
+    const char *address,
+    const char *port,
+    uint16_t *bound_port
+);
+
+/* 创建并关联目标地址的非阻塞 UDP 套接字，用于无阻塞单包发送。 */
+cb_socket cb_net_udp_connect(const char *address, const char *port);
+
+/* 非阻塞发送单个 UDP 数据报；成功发送完整长度返回 0，否则返回 -1。 */
+int cb_net_udp_send(cb_socket socket, const void *buffer, size_t length);
+
+/* 非阻塞接收单个 UDP 数据报；返回字节数，无数据返回 0，出错返回 -1。 */
+int cb_net_udp_recv(cb_socket socket, void *buffer, size_t length);
+
+#ifndef _WIN32
+/*
+ * 同时等待套接字可读或内部唤醒管道可读，消除 100ms 轮询延迟。
+ * 返回值：1=套接字可读，2=仅唤醒管道可读，0=超时，-1=出错。
+ */
+int cb_net_wait_wake(cb_socket socket, int wake_fd, unsigned timeout_ms);
+#endif
+
 #endif /* CB_NET_H */
