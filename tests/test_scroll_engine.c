@@ -172,6 +172,37 @@ int main(void)
         assert(!cb_scroll_engine_active(&e));
     }
 
+    /* 8. JetBrains / Java Swing 60Hz 合并步长模式：避免高频 ±1 空刷，且总位移 100% 守恒。 */
+    {
+        cb_scroll_engine e;
+        cb_scroll_engine_init(&e, 1.0);
+        uint64_t now = 5000;
+        int sum_v = 0, events_emitted = 0;
+        for (int f = 0; f < 40; ++f) {
+            cb_scroll_event micro = {cb_scroll_fp_from_pts(-1.0), 0, CB_SCROLL_PHASE_TOUCH_ACTIVE};
+            cb_scroll_engine_push(&e, &micro, 3, 3, now);
+            int v = 0, h = 0;
+            now += 16;
+            cb_scroll_engine_step_ex(&e, 16.667, now, 20.0, 28.0, 8, &v, &h);
+            assert(h == 0);
+            if (v != 0) {
+                assert(abs(v) >= 8);
+                sum_v += v;
+                ++events_emitted;
+            }
+        }
+        /* 停止输入后继续推进，余量应在 80ms 尾刷后完整释放。 */
+        for (int t = 0; t < 40 && cb_scroll_engine_active_ex(&e, 8); ++t) {
+            int v = 0, h = 0;
+            now += 16;
+            cb_scroll_engine_step_ex(&e, 16.667, now, 20.0, 28.0, 8, &v, &h);
+            sum_v += v;
+        }
+        /* 40pt * 1.2 = -48 WHEEL_DELTA，发包数远少于 40 次。 */
+        assert(abs(sum_v - (-48)) <= 1);
+        assert(events_emitted > 0 && events_emitted <= 8);
+    }
+
     puts("120Hz smooth scroll engine and protocol tests passed");
     return 0;
 }

@@ -28,6 +28,7 @@ static pid_t paste_pid;
 /* 主线程/底层触点线程交接 swipe 请求，实际按键由事件线程即时唤醒发送。 */
 static int three_finger_enabled, smooth_scroll_enabled, smooth_peer_ready;
 static double scroll_scale = 1.0;
+static int scroll_invert;
 static int scroll_in_flight;
 static unsigned short navigation_key;
 static pid_t navigation_pid;
@@ -445,10 +446,11 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
                 }
                 return event;
             }
+            double dir = scroll_invert ? 1.0 : -1.0;
             double dy_pts = extract_axis_points(event,
-                kCGScrollWheelEventPointDeltaAxis1, kCGScrollWheelEventFixedPtDeltaAxis1) * scroll_scale;
+                kCGScrollWheelEventPointDeltaAxis1, kCGScrollWheelEventFixedPtDeltaAxis1) * scroll_scale * dir;
             double dx_pts = extract_axis_points(event,
-                kCGScrollWheelEventPointDeltaAxis2, kCGScrollWheelEventFixedPtDeltaAxis2) * scroll_scale;
+                kCGScrollWheelEventPointDeltaAxis2, kCGScrollWheelEventFixedPtDeltaAxis2) * scroll_scale * dir;
             cb_scroll_event scroll_ev = {
                 cb_scroll_fp_from_pts(dy_pts),
                 cb_scroll_fp_from_pts(dx_pts),
@@ -672,6 +674,8 @@ int cb_keyboard_init(int redo_shift_z)
     smooth_scroll_enabled = (scroll_option && strcmp(scroll_option, "1") == 0) ||
                             (smooth_option && strcmp(smooth_option, "1") == 0);
     scroll_scale = parse_scroll_scale();
+    const char *invert_option = getenv("CB_SCROLL_INVERT");
+    scroll_invert = invert_option && strcmp(invert_option, "1") == 0;
     smooth_peer_ready = 0;
     scroll_in_flight = 0;
     scroll_head = scroll_count = 0;

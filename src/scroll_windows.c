@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -34,8 +35,9 @@
 #endif
 
 #define CB_SCROLL_TAG ((ULONG_PTR)0x43425332u)
-/* 120Hz = 8.333ms，负数表示相对时间，单位 100 纳秒。 */
-#define CB_SCROLL_FRAME_100NS (-83333LL)
+/* 120Hz = 8.333ms（现代应用）；60Hz = 16.667ms（Java Swing / JetBrains IDE）。 */
+#define CB_SCROLL_FRAME_120HZ_100NS (-83333LL)
+#define CB_SCROLL_FRAME_60HZ_100NS  (-166667LL)
 
 static SRWLOCK scroll_lock = SRWLOCK_INIT;
 static HANDLE worker_thread;
@@ -150,10 +152,34 @@ static int drain_udp_locked(ULONGLONG now_ms)
     return got_motion;
 }
 
-static void arm_frame_timer(void)
+/*
+ * 识别鼠标下方是否为 Java Swing / JetBrains IDE（PyCharm、IntelliJ 等 SunAwt* 窗口）。
+ * 这类应用在单线程 EDT 处理滚轮事件，60Hz + 合并有效步长可避免 120Hz 微增量冲刷卡顿。
+ */
+static int cursor_is_java_awt(void)
+{
+    POINT pt;
+    if (!GetCursorPos(&pt)) {
+        return 0;
+    }
+    HWND hwnd = WindowFromPoint(pt);
+    if (hwnd == NULL) {
+        return 0;
+    }
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root != NULL) {
+        hwnd = root;
+    }
+    WCHAR cls[32];
+    memset(cls, 0, sizeof(cls));
+    int n = GetClassNameW(hwnd, cls, 32);
+    return n >= 6 && wcsncmp(cls, L"SunAwt", 6) == 0;
+}
+
+static void arm_frame_timer(int java_mode)
 {
     LARGE_INTEGER due;
-    due.QuadPart = CB_SCROLL_FRAME_100NS;
+    due.QuadPart = java_mode ? CB_SCROLL_FRAME_60HZ_100NS : CB_SCROLL_FRAME_120HZ_100NS;
     (void)SetWaitableTimer(frame_timer, &due, 0, NULL, NULL, FALSE);
 }
 
@@ -167,6 +193,8 @@ static DWORD WINAPI scroll_worker(void *unused)
     QueryPerformanceFrequency(&qpc_freq);
     QueryPerformanceCounter(&prev_tick);
     int timer_armed = 0;
+    int java_mode = 0;
+    ULONGLONG class_checked_ms = 0;
 
     HANDLE idle_handles[3] = { stop_event, wake_event, (HANDLE)udp_event };
     HANDLE active_handles[4] = { stop_event, wake_event, (HANDLE)udp_event, frame_timer };
@@ -184,10 +212,19 @@ static DWORD WINAPI scroll_worker(void *unused)
 
         ULONGLONG now_ms = GetTickCount64();
         refresh_system_metrics(now_ms);
+        if (!timer_armed || class_checked_ms == 0 ||
+            (now_ms >= class_checked_ms && now_ms - class_checked_ms >= 100u)) {
+            java_mode = cursor_is_java_awt();
+            class_checked_ms = now_ms;
+        }
+
+        double default_dt = java_mode ? 16.667 : 8.333;
+        double min_interval = java_mode ? 15.0 : 7.5;
+        int min_step = java_mode ? 8 : 1;
 
         LARGE_INTEGER now_qpc;
         QueryPerformanceCounter(&now_qpc);
-        double elapsed_ms = 8.333;
+        double elapsed_ms = default_dt;
         if (timer_armed && qpc_freq.QuadPart > 0) {
             elapsed_ms = (double)(now_qpc.QuadPart - prev_tick.QuadPart) * 1000.0 / (double)qpc_freq.QuadPart;
         }
@@ -197,29 +234,33 @@ static DWORD WINAPI scroll_worker(void *unused)
 
         int emit_v = 0;
         int emit_h = 0;
-        int timer_fired = (wait == WAIT_OBJECT_0 + 3) || (timer_armed && elapsed_ms >= 7.5);
+        int timer_fired = (wait == WAIT_OBJECT_0 + 3) || (timer_armed && elapsed_ms >= min_interval);
         int should_step = timer_fired;
         int active_after = 0;
 
         AcquireSRWLockExclusive(&scroll_lock);
         if (wait == WAIT_OBJECT_0 + 2) {
             if (drain_udp_locked(now_ms) && !timer_armed) {
-                /* 从空闲状态收到首包时立即执行首拍，不额外等待 8.33ms。 */
+                /* 从空闲状态收到首包时立即执行首拍，不额外等待。 */
                 should_step = 1;
-                dt_ms = 8.333;
+                dt_ms = default_dt;
             }
         } else if (wait == WAIT_OBJECT_0 + 1) {
             /* TCP 回退推入或会话变更唤醒。 */
-            if (!timer_armed && cb_scroll_engine_active(&engine)) {
+            if (!timer_armed && cb_scroll_engine_active_ex(&engine, min_step)) {
                 should_step = 1;
-                dt_ms = 8.333;
+                dt_ms = default_dt;
             }
         }
         if (should_step) {
-            cb_scroll_engine_step(&engine, dt_ms, (uint64_t)now_ms, &emit_v, &emit_h);
+            if (java_mode) {
+                cb_scroll_engine_step_ex(&engine, dt_ms, (uint64_t)now_ms, 20.0, 28.0, min_step, &emit_v, &emit_h);
+            } else {
+                cb_scroll_engine_step(&engine, dt_ms, (uint64_t)now_ms, &emit_v, &emit_h);
+            }
             prev_tick = now_qpc;
         }
-        active_after = cb_scroll_engine_active(&engine);
+        active_after = cb_scroll_engine_active_ex(&engine, min_step);
         ReleaseSRWLockExclusive(&scroll_lock);
 
         if (emit_v != 0 || emit_h != 0) {
@@ -228,7 +269,7 @@ static DWORD WINAPI scroll_worker(void *unused)
 
         if (active_after) {
             if (!timer_armed || should_step) {
-                arm_frame_timer();
+                arm_frame_timer(java_mode);
                 timer_armed = 1;
             }
         } else if (timer_armed) {

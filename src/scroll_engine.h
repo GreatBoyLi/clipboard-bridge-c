@@ -316,18 +316,34 @@ static inline void cb_scroll_engine_push(
     e->last_input_ms = now_ms;
 }
 
-static inline int cb_scroll_engine_active(const cb_scroll_engine *e)
+static inline int cb_scroll_engine_active_ex(const cb_scroll_engine *e, int min_step)
 {
-    return fabs(e->pending_y) > 1e-6 || fabs(e->pending_x) > 1e-6;
+    if (fabs(e->pending_y) > 1e-6 || fabs(e->pending_x) > 1e-6) {
+        return 1;
+    }
+    if (min_step > 1 && (fabs(e->remainder_y) >= 2.0 || fabs(e->remainder_x) >= 2.0)) {
+        return 1;
+    }
+    return 0;
 }
 
-static inline int cb_scroll_step_axis(
+static inline int cb_scroll_engine_active(const cb_scroll_engine *e)
+{
+    return cb_scroll_engine_active_ex(e, 1);
+}
+
+static inline int cb_scroll_step_axis_ex(
     double *pending,
     double *remainder,
     double alpha,
+    int min_step,
+    int flush_tail,
     int idle_long
 )
 {
+    if (min_step < 1) {
+        min_step = 1;
+    }
     double step;
     if (fabs(*pending) <= 0.05) {
         step = *pending;
@@ -337,8 +353,18 @@ static inline int cb_scroll_step_axis(
         *pending -= step;
     }
     double total = step + *remainder;
-    int emit = (int)trunc(total);
-    *remainder = total - (double)emit;
+    int emit = 0;
+    if (fabs(total) >= (double)min_step) {
+        emit = (int)trunc(total);
+        *remainder = total - (double)emit;
+    } else {
+        *remainder = total;
+    }
+    if (flush_tail && fabs(*pending) < 1e-6 && fabs(*remainder) >= 2.0) {
+        int tail = (int)trunc(*remainder);
+        emit += tail;
+        *remainder -= (double)tail;
+    }
     if (idle_long && fabs(*pending) < 1e-6) {
         if (fabs(*remainder) >= 0.5) {
             emit += (*remainder > 0.0) ? 1 : -1;
@@ -349,14 +375,18 @@ static inline int cb_scroll_step_axis(
 }
 
 /*
- * 推进一次 120Hz 节拍。
- * 触摸期间采用极短时间常数（14ms）消除网络抖动且保持跟手；
- * 惯性滑行期间采用 22ms 滤波，使惯性减速更顺滑。
+ * 可配置节拍推进：
+ *   - 浏览器/VS Code 等现代应用：120Hz、tau=14/22ms、min_step=1（亚像素极速跟手）；
+ *   - Java Swing / JetBrains IDE（SunAwt*）：60Hz、tau=20/28ms、min_step=8
+ *     （合并微增量，避免高频 ±1 空刷 EDT，同时保持 100% 总位移守恒）。
  */
-static inline void cb_scroll_engine_step(
+static inline void cb_scroll_engine_step_ex(
     cb_scroll_engine *e,
     double dt_ms,
     uint64_t now_ms,
+    double tau_touch_ms,
+    double tau_momentum_ms,
+    int min_step,
     int *out_v,
     int *out_h
 )
@@ -366,11 +396,24 @@ static inline void cb_scroll_engine_step(
     } else if (dt_ms > 50.0) {
         dt_ms = 50.0;
     }
-    double tau_ms = e->in_momentum ? 22.0 : 14.0;
+    double tau_ms = e->in_momentum ? tau_momentum_ms : tau_touch_ms;
     double alpha = 1.0 - exp(-dt_ms / tau_ms);
-    int idle_long = now_ms >= e->last_input_ms && (now_ms - e->last_input_ms) >= 250u;
-    *out_v = cb_scroll_step_axis(&e->pending_y, &e->remainder_y, alpha, idle_long);
-    *out_h = cb_scroll_step_axis(&e->pending_x, &e->remainder_x, alpha, idle_long);
+    uint64_t idle_ms = now_ms >= e->last_input_ms ? (now_ms - e->last_input_ms) : 0u;
+    int flush_tail = min_step > 1 && idle_ms >= 80u;
+    int idle_long = idle_ms >= 250u;
+    *out_v = cb_scroll_step_axis_ex(&e->pending_y, &e->remainder_y, alpha, min_step, flush_tail, idle_long);
+    *out_h = cb_scroll_step_axis_ex(&e->pending_x, &e->remainder_x, alpha, min_step, flush_tail, idle_long);
+}
+
+static inline void cb_scroll_engine_step(
+    cb_scroll_engine *e,
+    double dt_ms,
+    uint64_t now_ms,
+    int *out_v,
+    int *out_h
+)
+{
+    cb_scroll_engine_step_ex(e, dt_ms, now_ms, 14.0, 22.0, 1, out_v, out_h);
 }
 
 #endif /* CB_SCROLL_ENGINE_H */

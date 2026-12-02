@@ -103,7 +103,7 @@ static NSUserDefaults *menu_preferences(void) {return NSUserDefaults.standardUse
         [NSApp terminate:nil];return;
     }
     self.settings=menu_preferences();
-    [self.settings registerDefaults:@{@"port":@"47321",@"keyboard":@YES,@"three":@YES,@"scroll":@YES,@"caps":@YES}];
+    [self.settings registerDefaults:@{@"port":@"47321",@"keyboard":@YES,@"three":@YES,@"scroll":@YES,@"scrollInvert":@NO,@"caps":@YES}];
     self.status=@"未连接";self.detail=@"";
     self.item=[[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     NSImage *logo=[[NSImage alloc] initWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"clipboard-bridge" ofType:@"png"]];
@@ -137,8 +137,8 @@ static NSUserDefaults *menu_preferences(void) {return NSUserDefaults.standardUse
     [self add:@"生成并导出配对密钥…" action:@selector(exportPairing:) enabled:!self.quitting];
     [self add:@"主机与配对…" action:@selector(configure:) enabled:!self.quitting];
     [self.menu addItem:[NSMenuItem separatorItem]];
-    NSArray *labels=@[@"键盘快捷键映射",@"Caps Lock 短按/长按",@"三指前进/后退",@"两指平滑滚动"];
-    NSArray *keys=@[@"keyboard",@"caps",@"three",@"scroll"];
+    NSArray *labels=@[@"键盘快捷键映射",@"Caps Lock 短按/长按",@"三指前进/后退",@"两指平滑滚动",@"反转滚动方向"];
+    NSArray *keys=@[@"keyboard",@"caps",@"three",@"scroll",@"scrollInvert"];
     for(NSUInteger i=0;i<keys.count;i++) {
         NSMenuItem *entry=[[NSMenuItem alloc] initWithTitle:labels[i] action:@selector(toggle:) keyEquivalent:@""];
         entry.target=self;entry.representedObject=keys[i];entry.state=[self.settings boolForKey:keys[i]]?NSControlStateValueOn:NSControlStateValueOff;
@@ -262,6 +262,7 @@ static NSUserDefaults *menu_preferences(void) {return NSUserDefaults.standardUse
     /* 明确覆盖终端遗留开关，菜单设置是唯一来源。 */
     environment[@"CB_THREE_FINGER"]=[self.settings boolForKey:@"three"]?@"1":@"0";
     environment[@"CB_SCROLL_LINES"]=[self.settings boolForKey:@"scroll"]?@"1":@"0";
+    environment[@"CB_SCROLL_INVERT"]=[self.settings boolForKey:@"scrollInvert"]?@"1":@"0";
     environment[@"CB_CAPS_KEY"]=[self.settings boolForKey:@"caps"]?@"1":@"0";
     environment[@"CB_KEYBOARD_DEBUG"]=@"0";task.environment=environment;
     self.control=[NSPipe pipe];self.output=[NSPipe pipe];self.pending=[NSMutableData data];

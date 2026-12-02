@@ -104,9 +104,10 @@ int main(void) {
             CFRelease(ev);
         }
 
-        /* 3. 开启平滑滚动且对端就绪：触控板连续滚动被拦截并精准编码（含垂直+水平+阶段）。 */
+        /* 3. 开启平滑滚动且对端就绪：触控板连续滚动被拦截并精准编码（含垂直+水平+阶段+方向开关）。 */
         smooth_scroll_enabled = 1;
         scroll_scale = 1.0;
+        scroll_invert = 0;
         cb_keyboard_scroll_ready(1);
         {
             /* 非连续滚轮（外接鼠标）必须透传。 */
@@ -120,7 +121,7 @@ int main(void) {
             assert(key_callback(NULL, kCGEventScrollWheel, pad, NULL) == NULL);
             CFRelease(pad);
 
-            /* 连续第二帧同相滚动自动合并，保留总位移不丢步。 */
+            /* 连续第二帧同相滚动自动合并，保留总位移不丢步（默认反转以匹配 Windows 方向）。 */
             CGEventRef pad2 = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -3, 1, 0);
             CGEventSetIntegerValueField(pad2, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
             assert(key_callback(NULL, kCGEventScrollWheel, pad2, NULL) == NULL);
@@ -128,10 +129,21 @@ int main(void) {
 
             cb_scroll_event got = {0};
             assert(cb_keyboard_scroll_take(&got) == 1);
-            assert(got.dy_fp == cb_scroll_fp_from_pts(-8.0));
-            assert(got.dx_fp == cb_scroll_fp_from_pts(3.0));
+            assert(got.dy_fp == cb_scroll_fp_from_pts(8.0));
+            assert(got.dx_fp == cb_scroll_fp_from_pts(-3.0));
             assert(got.phase == CB_SCROLL_PHASE_TOUCH_ACTIVE);
             assert(cb_keyboard_scroll_take(&got) == 0);
+
+            /* 开启 scroll_invert 后方向反转。 */
+            scroll_invert = 1;
+            CGEventRef inv = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -4, 2, 0);
+            CGEventSetIntegerValueField(inv, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
+            assert(key_callback(NULL, kCGEventScrollWheel, inv, NULL) == NULL);
+            CFRelease(inv);
+            assert(cb_keyboard_scroll_take(&got) == 1);
+            assert(got.dy_fp == cb_scroll_fp_from_pts(-4.0));
+            assert(got.dx_fp == cb_scroll_fp_from_pts(2.0));
+            scroll_invert = 0;
 
             /* 按住 Ctrl 缩放时透传给 Moonlight，并先发送可靠 STOP 停止残留滚动。 */
             CGEventRef zoom = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, 4, 0, 0);
@@ -173,8 +185,8 @@ int main(void) {
             uint32_t seq = 0;
             cb_scroll_event decoded = {0};
             assert(cb_scroll_decode_udp(pkt, tok, &seq, &decoded) == 0);
-            assert(seq == 1 && decoded.dy_fp == cb_scroll_fp_from_pts(-7.0) &&
-                   decoded.dx_fp == cb_scroll_fp_from_pts(-2.0) &&
+            assert(seq == 1 && decoded.dy_fp == cb_scroll_fp_from_pts(7.0) &&
+                   decoded.dx_fp == cb_scroll_fp_from_pts(2.0) &&
                    decoded.phase == CB_SCROLL_PHASE_TOUCH_BEGIN);
 
             cb_keyboard_scroll_udp_set(-1, NULL, 0);

@@ -17,8 +17,9 @@
 
 3. **Windows 端 120Hz 去抖注入引擎（零系统设置副作用）**：
    - **绝不修改 Windows 系统滚动行数**，不再启动独立恢复守护进程；仅只读获取 `SPI_GETWHEELSCROLLLINES` / `SPI_GETWHEELSCROLLCHARS` 用于 1:1 像素比例归一化。
-   - 独立高优先级线程使用高精度定时器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`，120Hz / 8.33ms），空闲时 0% CPU 阻塞等待，首包到达立即输出第一拍。
-   - 触摸期间采用极短去抖时间常数（14ms）抹平网络包聚簇同时保持跟手；惯性期间采用 22ms 滤波；收到 `MayBegin / Began`（手指轻触触控板）或反向滑动、离开 Moonlight、断线时**瞬间清空残余缓冲**，实现 Mac 级一碰即停。
+   - 独立高优先级线程使用高精度定时器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`），空闲时 0% CPU 阻塞等待，首包到达立即输出第一拍。
+   - **应用自适应节拍**：浏览器/VS Code 等现代应用以 **120Hz、最小 ±1 亚像素粒度**注入；当鼠标位于 PyCharm/IntelliJ 等 Java Swing（`SunAwt*`）窗口时，自动切换为 **60Hz + 合并有效步长（≥8 单位）**，避免高频微增量冲刷单线程 EDT 导致卡顿，同时保持总位移 100% 守恒。
+   - 触摸期间采用极短去抖时间常数（14ms / Java 20ms）抹平网络包聚簇同时保持跟手；惯性期间采用 22ms / 28ms 滤波；收到 `MayBegin / Began`（手指轻触触控板）或反向滑动、离开 Moonlight、断线时**瞬间清空残余缓冲**，实现 Mac 级一碰即停。
    - 通过 `SendInput(MOUSEEVENTF_WHEEL / MOUSEEVENTF_HWHEEL)` 以最小 `±1` 亚像素粒度注入，垂直与水平双指滚动均支持。
 
 ## 构建与启动
@@ -46,6 +47,7 @@ CB_THREE_FINGER=1 CB_SCROLL_LINES=1 \
 ### 可选微调参数
 
 - `CB_SCROLL_SCALE`（Mac 端环境变量，默认 `1.0`，允许范围 `0.1`～`5.0`）：默认为 1:1 贴近 Mac 原生像素位移。若觉得略快可设为 `0.8`，略慢可设为 `1.2`。
+- `CB_SCROLL_INVERT`（Mac 端环境变量或菜单栏勾选「反转滚动方向」）：一键切换自然/传统滚动方向。
 - 兼容别名：Mac 支持 `CB_SMOOTH_SCROLL=1`（等同 `CB_SCROLL_LINES=1`），Windows 支持 `--smooth-scroll`（等同 `--scroll-lines`）。
 
 ## 注意事项与边界
