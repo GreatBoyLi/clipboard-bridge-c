@@ -3,9 +3,9 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${1:-1.1.0}"
+VERSION="${1:-1.2.0}"
 if [[ $# -gt 1 || ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "用法：bash scripts/package_mac.sh [版本号，例如 1.1.0]" >&2
+  echo "用法：bash scripts/package_mac.sh [版本号，例如 1.2.0]" >&2
   exit 1
 fi
 

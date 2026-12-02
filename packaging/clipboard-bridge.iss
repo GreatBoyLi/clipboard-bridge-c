@@ -1,7 +1,7 @@
 ﻿; 用 Inno Setup 打开此文件，按 F9 编译。先运行 scripts\build_windows.bat。
 ; 路径相对本文件所在的 packaging 目录，不依赖当前工作目录。
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 #define MyAppName "Clipboard Bridge"
 

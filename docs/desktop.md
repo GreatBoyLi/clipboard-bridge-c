@@ -48,4 +48,4 @@ Windows 有暂停/恢复和移除设备功能；移除后需要重新配对。Ma
 
 ## 安装包
 
-Mac 可运行 `bash scripts/package_mac.sh 1.1.0` 生成拖拽安装的 DMG。打包在临时目录完成，不替换当前 build 应用；产物在 dist。发布与签名说明见 [安装包与 Release](release.md)。
+Mac 可运行 `bash scripts/package_mac.sh 1.2.0` 生成拖拽安装的 DMG。打包在临时目录完成，不替换当前 build 应用；产物在 dist。发布与签名说明见 [安装包与 Release](release.md)。
