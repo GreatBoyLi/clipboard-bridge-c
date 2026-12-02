@@ -110,11 +110,22 @@ static void post_event(CGEventTapProxy proxy, CGEventRef event)
     CGEventSetIntegerValueField(event, kCGEventSourceUserData, CB_SYNTHETIC_KEY_TAG);
     CGEventPostToPid(target_pid, event);
 }
+/*
+ * 发给 Moonlight 的普通按键不携带 Command 标记。
+ * Moonlight 依据单独的修饰键事件（sync_mods 发出的 Command 按下/松开）记录 Win 是否按住，
+ * 因此 Windows 收到的仍是 Win+键；而 Mac 上监听全局快捷键的工具看不到「⌘+键」，
+ * 例如 ⌥E（Win+E）不会再触发用户自定义的 ⌘E。
+ */
+static CGEventFlags key_flags(unsigned mods)
+{
+    return mapped_flags(mods) & ~kCGEventFlagMaskCommand;
+}
+
 static void post_key(CGEventTapProxy proxy, unsigned short key, int down, unsigned mods)
 {
     CGEventRef event = CGEventCreateKeyboardEvent(event_source, key, down);
     if (!event) return;
-    CGEventSetFlags(event, mapped_flags(mods));
+    CGEventSetFlags(event, key_flags(mods));
     post_event(proxy, event);
     CFRelease(event);
 }
@@ -838,7 +849,9 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
             (type == kCGEventFlagsChanged && !primary_modifier(key))) {
             CGEventRef output = CGEventCreateCopy(event);
             if (output) {
-                CGEventSetFlags(output, mapped_flags(result.before) | extras);
+                /* 修饰键类事件保留完整标记，避免 Moonlight 误判 Win 已松开；普通按键去掉 Command 标记。 */
+                CGEventSetFlags(output, (type == kCGEventFlagsChanged ?
+                    mapped_flags(result.before) : key_flags(result.before)) | extras);
                 if (result.key != key) {
                     CGEventSetIntegerValueField(output, kCGKeyboardEventKeycode, result.key);
                     CGEventKeyboardSetUnicodeString(output, 0, NULL);

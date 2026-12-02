@@ -164,8 +164,10 @@ int main(void) {
         input(kCGEventFlagsChanged, 58, 0);
         assert(emitted == 4 && pid_posts == 4);
         assert(emitted_keys[0] == 55 && (emitted_flags[0] & kCGEventFlagMaskCommand));
-        assert(emitted_keys[1] == 14 && emitted_types[1] == kCGEventKeyDown && (emitted_flags[1] & kCGEventFlagMaskCommand));
-        assert(emitted_keys[2] == 14 && emitted_types[2] == kCGEventKeyUp && (emitted_flags[2] & kCGEventFlagMaskCommand));
+        /* E 本身不带 Command 标记：Moonlight 已由上一个修饰键事件得知 Win 按住，
+         * Mac 上的全局快捷键工具则看不到「⌘E」。 */
+        assert(emitted_keys[1] == 14 && emitted_types[1] == kCGEventKeyDown && !(emitted_flags[1] & kCGEventFlagMaskCommand));
+        assert(emitted_keys[2] == 14 && emitted_types[2] == kCGEventKeyUp && !(emitted_flags[2] & kCGEventFlagMaskCommand));
         assert(emitted_keys[3] == 55 && emitted_flags[3] == 0);
         /* 带本程序合成标记的事件必须直接放行，防止二次反转。 */
         CGEventRef tagged = CGEventCreateKeyboardEvent(event_source, 14, true);
