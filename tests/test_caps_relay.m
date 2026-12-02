@@ -53,9 +53,8 @@ static void record_event(CGEventRef event) {
     emitted_flags[emitted] = flags;
     emitted_types[emitted++] = CGEventGetType(event);
 }
-static void test_post(CGEventTapProxy proxy, CGEventRef event) { (void)proxy; record_event(event); }
 static void test_post_pid(pid_t pid, CGEventRef event) { assert(pid == 200); record_event(event); }
-#define CGEventTapPostEvent test_post
+#define CGEventTapPostEvent(p, e) assert(0)
 #define CGEventPostToPid test_post_pid
 static int fake_speed_available;
 static double fake_speed;

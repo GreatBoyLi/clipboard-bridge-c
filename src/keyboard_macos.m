@@ -91,11 +91,17 @@ static CGEventFlags mapped_flags(unsigned mods)
     return flags;
 }
 
-/* 回调内使用同一事件流，定时器/唤醒源内则只向指定 Moonlight 进程投递。 */
+/* 标记本程序向 Moonlight 进程定向投递的合成事件，防止被自身 tap 二次改写。 */
+#define CB_SYNTHETIC_KEY_TAG ((int64_t)0x43424b45LL)
+
+/* 定向投递给目标 Moonlight 进程，绕开 macOS 全局热键表，
+ * 避免 Option->Command 转换后误触发本机 Command+E / Spotlight 等全局快捷键。 */
 static void post_event(CGEventTapProxy proxy, CGEventRef event)
 {
-    if (proxy) CGEventTapPostEvent(proxy, event);
-    else CGEventPostToPid(target_pid, event);
+    (void)proxy;
+    if (target_pid <= 0) return;
+    CGEventSetIntegerValueField(event, kCGEventSourceUserData, CB_SYNTHETIC_KEY_TAG);
+    CGEventPostToPid(target_pid, event);
 }
 static void post_key(CGEventTapProxy proxy, unsigned short key, int down, unsigned mods)
 {
@@ -427,6 +433,9 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
             wait_neutral = 1;
             if (debug_enabled) fprintf(stderr, "[keyboard] tap disabled; enabling again\n");
             CGEventTapEnable(tap, true);
+            return event;
+        }
+        if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == CB_SYNTHETIC_KEY_TAG) {
             return event;
         }
         if (type == kCGEventScrollWheel) {

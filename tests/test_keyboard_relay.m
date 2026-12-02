@@ -53,9 +53,14 @@ static void record_event(CGEventRef event) {
     emitted_flags[emitted] = flags;
     emitted_types[emitted++] = CGEventGetType(event);
 }
-static void test_post(CGEventTapProxy proxy, CGEventRef event) { (void)proxy; record_event(event); }
-static void test_post_pid(pid_t pid, CGEventRef event) { assert(pid == 200); record_event(event); }
-#define CGEventTapPostEvent test_post
+static int pid_posts;
+static void test_post_pid(pid_t pid, CGEventRef event) {
+    assert(pid == 200);
+    assert(CGEventGetIntegerValueField(event, kCGEventSourceUserData) == 0x43424b45LL);
+    ++pid_posts;
+    record_event(event);
+}
+#define CGEventTapPostEvent(p, e) assert(0)
 #define CGEventPostToPid test_post_pid
 #include "../src/keyboard_macos.m"
 static void input(CGEventType type, CGKeyCode key, CGEventFlags flags) {
@@ -125,6 +130,23 @@ int main(void) {
         assert(emitted == 2 && emitted_keys[0] == 58 && emitted_keys[1] == 58);
         assert(emitted_flags[0] & kCGEventFlagMaskAlternate);
         assert(emitted_flags[1] == 0);
+        /* Option+E 映射为 Command+E 并定向投递给 Moonlight PID，不能泄漏到全局热键流。 */
+        emitted = 0; pid_posts = 0;
+        input(kCGEventFlagsChanged, 58, kCGEventFlagMaskAlternate);
+        input(kCGEventKeyDown, 14, kCGEventFlagMaskAlternate); /* keycode 14 = E */
+        input(kCGEventKeyUp, 14, kCGEventFlagMaskAlternate);
+        input(kCGEventFlagsChanged, 58, 0);
+        assert(emitted == 4 && pid_posts == 4);
+        assert(emitted_keys[0] == 55 && (emitted_flags[0] & kCGEventFlagMaskCommand));
+        assert(emitted_keys[1] == 14 && emitted_types[1] == kCGEventKeyDown && (emitted_flags[1] & kCGEventFlagMaskCommand));
+        assert(emitted_keys[2] == 14 && emitted_types[2] == kCGEventKeyUp && (emitted_flags[2] & kCGEventFlagMaskCommand));
+        assert(emitted_keys[3] == 55 && emitted_flags[3] == 0);
+        /* 带本程序合成标记的事件必须直接放行，防止二次反转。 */
+        CGEventRef tagged = CGEventCreateKeyboardEvent(event_source, 14, true);
+        CGEventSetFlags(tagged, kCGEventFlagMaskCommand);
+        CGEventSetIntegerValueField(tagged, kCGEventSourceUserData, CB_SYNTHETIC_KEY_TAG);
+        assert(key_callback((CGEventTapProxy)(uintptr_t)1, kCGEventKeyDown, tagged, NULL) == tagged);
+        CFRelease(tagged);
         CFRelease(event_source); event_source = NULL;
         puts("Mac command event relay tests passed");
     }
