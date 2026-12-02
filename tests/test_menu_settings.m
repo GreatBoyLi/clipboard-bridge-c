@@ -28,6 +28,19 @@ int main(void) { @autoreleasepool {
     assert([@"fixture" writeToFile:menu.testKey atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
     [menu saveHost:@"100.87.202.121" port:@"47321"];
     assert(menu.connects==1 && menu.alerts==0);
+    /* 验证 Command+Tab 菜单项切换不被旧 worker 启动日志或重启期间日志覆盖。 */
+    menu.pending=[NSMutableData data];
+    [menu.settings setBool:YES forKey:@"cmdTabWin"];
+    [menu consume:[@"Command+Tab startup: macOS (native).\n" dataUsingEncoding:NSUTF8StringEncoding]];
+    assert([menu.settings boolForKey:@"cmdTabWin"]==YES);
+    menu.restartPending=YES;
+    [menu consume:[@"Hotkey toggled Command+Tab mode: macOS (native).\n" dataUsingEncoding:NSUTF8StringEncoding]];
+    assert([menu.settings boolForKey:@"cmdTabWin"]==YES);
+    menu.restartPending=NO;
+    [menu consume:[@"Hotkey toggled Command+Tab mode: macOS (native).\n" dataUsingEncoding:NSUTF8StringEncoding]];
+    assert([menu.settings boolForKey:@"cmdTabWin"]==NO);
+    [menu consume:[@"Hotkey toggled Command+Tab mode: Windows (Alt+Tab).\n" dataUsingEncoding:NSUTF8StringEncoding]];
+    assert([menu.settings boolForKey:@"cmdTabWin"]==YES);
     assert(unlink(menu.testKey.fileSystemRepresentation)==0 && rmdir(base)==0);
     [saved removePersistentDomainForName:suite];assert([saved synchronize]);
     puts("Saved address and unpaired menu state tests passed");

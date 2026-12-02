@@ -306,8 +306,10 @@ static NSUserDefaults *menu_preferences(void) {return NSUserDefaults.standardUse
         else if([line containsString:@"Authentication failed"]) self.status=@"等待主机选择或配对确认";
         else if([line containsString:@"Connection failed"] || [line containsString:@"Disconnected."]) self.status=@"等待重连";
         else if([line containsString:@"initialization failed"]) self.status=@"启动失败（检查输入权限）";
-        else if([line containsString:@"Command+Tab mode: Windows"]) [self.settings setBool:YES forKey:@"cmdTabWin"];
-        else if([line containsString:@"Command+Tab mode: macOS"]) [self.settings setBool:NO forKey:@"cmdTabWin"];
+        else if(!self.restartPending && !self.quitting && [line containsString:@"Hotkey toggled Command+Tab mode: Windows"])
+            [self.settings setBool:YES forKey:@"cmdTabWin"];
+        else if(!self.restartPending && !self.quitting && [line containsString:@"Hotkey toggled Command+Tab mode: macOS"])
+            [self.settings setBool:NO forKey:@"cmdTabWin"];
     }
     [self rebuildMenu];
 }

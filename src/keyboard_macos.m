@@ -608,7 +608,7 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
             physical == (CB_MOD_CONTROL | CB_MOD_OPTION)) {
             if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) == 0) {
                 cmd_tab_windows = !cmd_tab_windows;
-                printf("Command+Tab mode: %s.\n",
+                printf("Hotkey toggled Command+Tab mode: %s.\n",
                     cmd_tab_windows ? "Windows (Alt+Tab)" : "macOS (native)");
             }
             state.held[CB_MAC_TAB] = (cb_held_key){1, 0, 1, CB_MAC_TAB, 0};
@@ -860,7 +860,7 @@ int cb_keyboard_init(int redo_shift_z)
         printf("Smooth trackpad scrolling enabled (1:1 Mac scale=%.2f; waiting for Windows engine).\n", scroll_scale);
     if (caps_enabled)
         puts("Caps Lock physical listener enabled (short=Win+Space or caps off; hold 1s=toggle). Waiting for Windows readiness.");
-    printf("Command+Tab mode: %s (toggle with Ctrl+Option+Tab).\n",
+    printf("Command+Tab startup: %s (toggle with Ctrl+Option+Tab).\n",
         cmd_tab_windows ? "Windows (Alt+Tab)" : "macOS (native)");
     puts("Keyboard mapping enabled for foreground Moonlight while connected.");
     return 0;
