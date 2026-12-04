@@ -155,38 +155,66 @@ static int drain_udp_locked(ULONGLONG now_ms)
 }
 
 /*
- * 识别鼠标下方是否为 Java Swing / JetBrains IDE（PyCharm、IntelliJ 等 SunAwt* 窗口）。
- * 这类应用在单线程 EDT 处理滚轮事件，60Hz + 合并有效步长可避免 120Hz 微增量冲刷卡顿。
+ * 按鼠标下方窗口选择注入方式：
+ *   SCROLL_MODE_SMOOTH：浏览器、VS Code 等现代应用，120Hz、±1 亚像素增量；
+ *   SCROLL_MODE_JAVA：Java Swing / JetBrains IDE（SunAwt*），60Hz + 合并增量，避免冲刷单线程 EDT；
+ *   SCROLL_MODE_LINE：资源管理器、文件对话框、桌面及老式 Win32 列表/树/文本控件，
+ *     它们只按整行滚动，小于一行的滚轮量会被丢弃或攒成跳动，因此每次只输出整行的量。
  */
-static int cursor_is_java_awt(void)
+enum { SCROLL_MODE_SMOOTH = 0, SCROLL_MODE_JAVA = 1, SCROLL_MODE_LINE = 2 };
+
+static int class_in(const WCHAR *cls, const WCHAR *const *list, size_t count)
 {
-    POINT pt;
-    if (!GetCursorPos(&pt)) {
-        return 0;
-    }
-    HWND hwnd = WindowFromPoint(pt);
-    if (hwnd == NULL) {
-        return 0;
-    }
-    HWND root = GetAncestor(hwnd, GA_ROOT);
-    if (root != NULL) {
-        hwnd = root;
-    }
-    WCHAR cls[32];
-    memset(cls, 0, sizeof(cls));
-    int n = GetClassNameW(hwnd, cls, 32);
-    return n >= 6 && wcsncmp(cls, L"SunAwt", 6) == 0;
+    for (size_t i = 0; i < count; ++i)
+        if (wcscmp(cls, list[i]) == 0) return 1;
+    return 0;
 }
 
-static void arm_frame_timer(int java_mode, int ctrl_zoom)
+static int cursor_scroll_mode(void)
+{
+    static const WCHAR *const line_roots[] = {
+        L"CabinetWClass", L"ExploreWClass", L"Progman", L"WorkerW", L"#32770",
+        L"RegEdit_RegEdit", L"MMCMainFrame",
+    };
+    static const WCHAR *const line_controls[] = {
+        L"DirectUIHWND", L"SHELLDLL_DefView", L"SysListView32", L"SysTreeView32",
+        L"ListBox", L"ComboLBox", L"Edit", L"RichEdit20W", L"RICHEDIT50W",
+    };
+    POINT pt;
+    if (!GetCursorPos(&pt)) return SCROLL_MODE_SMOOTH;
+    HWND hwnd = WindowFromPoint(pt);
+    if (hwnd == NULL) return SCROLL_MODE_SMOOTH;
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    WCHAR root_cls[64];
+    WCHAR cls[64];
+    memset(root_cls, 0, sizeof(root_cls));
+    memset(cls, 0, sizeof(cls));
+    (void)GetClassNameW(root ? root : hwnd, root_cls, 64);
+    (void)GetClassNameW(hwnd, cls, 64);
+    if (wcsncmp(root_cls, L"SunAwt", 6) == 0) return SCROLL_MODE_JAVA;
+    if (class_in(root_cls, line_roots, sizeof(line_roots) / sizeof(line_roots[0])) ||
+        class_in(cls, line_controls, sizeof(line_controls) / sizeof(line_controls[0])))
+        return SCROLL_MODE_LINE;
+    return SCROLL_MODE_SMOOTH;
+}
+
+static void arm_frame_timer(int mode, int ctrl_zoom)
 {
     LARGE_INTEGER due;
     if (ctrl_zoom) {
         due.QuadPart = CB_SCROLL_FRAME_ZOOM_100NS;
     } else {
-        due.QuadPart = java_mode ? CB_SCROLL_FRAME_60HZ_100NS : CB_SCROLL_FRAME_120HZ_100NS;
+        due.QuadPart = mode == SCROLL_MODE_SMOOTH ? CB_SCROLL_FRAME_120HZ_100NS : CB_SCROLL_FRAME_60HZ_100NS;
     }
     (void)SetWaitableTimer(frame_timer, &due, 0, NULL, NULL, FALSE);
+}
+
+static int engine_has_work(int mode, int ctrl_zoom, int quantum_v, int quantum_h)
+{
+    if (ctrl_zoom) return cb_scroll_engine_zoom_active(&engine, CB_SCROLL_ZOOM_STEP);
+    if (mode == SCROLL_MODE_LINE)
+        return cb_scroll_engine_active_quantized(&engine, quantum_v < quantum_h ? quantum_v : quantum_h);
+    return cb_scroll_engine_active_ex(&engine, mode == SCROLL_MODE_JAVA ? 8 : 1);
 }
 
 static DWORD WINAPI scroll_worker(void *unused)
@@ -199,7 +227,8 @@ static DWORD WINAPI scroll_worker(void *unused)
     QueryPerformanceFrequency(&qpc_freq);
     QueryPerformanceCounter(&prev_tick);
     int timer_armed = 0;
-    int java_mode = 0;
+    int mode = SCROLL_MODE_SMOOTH;
+    int prev_mode = SCROLL_MODE_SMOOTH;
     int prev_ctrl_zoom = 0;
     ULONGLONG class_checked_ms = 0;
 
@@ -221,14 +250,15 @@ static DWORD WINAPI scroll_worker(void *unused)
         refresh_system_metrics(now_ms);
         if (!timer_armed || class_checked_ms == 0 ||
             (now_ms >= class_checked_ms && now_ms - class_checked_ms >= 100u)) {
-            java_mode = cursor_is_java_awt();
+            mode = cursor_scroll_mode();
             class_checked_ms = now_ms;
         }
 
         int ctrl_zoom = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-        double default_dt = ctrl_zoom ? 33.333 : (java_mode ? 16.667 : 8.333);
-        double min_interval = ctrl_zoom ? 30.0 : (java_mode ? 15.0 : 7.5);
-        int min_step = java_mode ? 8 : 1;
+        int quantum_v = cb_scroll_line_quantum(cached_lines_v);
+        int quantum_h = cb_scroll_line_quantum(cached_chars_h);
+        double default_dt = ctrl_zoom ? 33.333 : (mode == SCROLL_MODE_SMOOTH ? 8.333 : 16.667);
+        double min_interval = ctrl_zoom ? 30.0 : (mode == SCROLL_MODE_SMOOTH ? 7.5 : 15.0);
 
         LARGE_INTEGER now_qpc;
         QueryPerformanceCounter(&now_qpc);
@@ -247,10 +277,12 @@ static DWORD WINAPI scroll_worker(void *unused)
         int active_after = 0;
 
         AcquireSRWLockExclusive(&scroll_lock);
-        if (ctrl_zoom != prev_ctrl_zoom) {
-            /* 切换缩放/普通滚动模式时清空旧缓冲，防止残留位移串扰。 */
-            cb_scroll_engine_stop(&engine);
+        if (ctrl_zoom != prev_ctrl_zoom || mode != prev_mode) {
+            /* 切换缩放 / 窗口类型时清空旧余量，防止残留位移串扰到另一个窗口。 */
+            if (ctrl_zoom != prev_ctrl_zoom) cb_scroll_engine_stop(&engine);
+            else { engine.remainder_y = 0.0; engine.remainder_x = 0.0; }
             prev_ctrl_zoom = ctrl_zoom;
+            prev_mode = mode;
         }
         if (wait == WAIT_OBJECT_0 + 2) {
             if (drain_udp_locked(now_ms) && !timer_armed) {
@@ -260,10 +292,7 @@ static DWORD WINAPI scroll_worker(void *unused)
             }
         } else if (wait == WAIT_OBJECT_0 + 1) {
             /* TCP 回退推入或会话变更唤醒。 */
-            int has_work = ctrl_zoom
-                ? cb_scroll_engine_zoom_active(&engine, CB_SCROLL_ZOOM_STEP)
-                : cb_scroll_engine_active_ex(&engine, min_step);
-            if (!timer_armed && has_work) {
+            if (!timer_armed && engine_has_work(mode, ctrl_zoom, quantum_v, quantum_h)) {
                 should_step = 1;
                 dt_ms = default_dt;
             }
@@ -272,16 +301,17 @@ static DWORD WINAPI scroll_worker(void *unused)
             if (ctrl_zoom) {
                 emit_v = cb_scroll_engine_step_zoom(&engine, CB_SCROLL_ZOOM_STEP);
                 emit_h = 0;
-            } else if (java_mode) {
-                cb_scroll_engine_step_ex(&engine, dt_ms, (uint64_t)now_ms, 20.0, 28.0, min_step, &emit_v, &emit_h);
+            } else if (mode == SCROLL_MODE_LINE) {
+                cb_scroll_engine_step_quantized(&engine, dt_ms, (uint64_t)now_ms,
+                    quantum_v, quantum_h, &emit_v, &emit_h);
+            } else if (mode == SCROLL_MODE_JAVA) {
+                cb_scroll_engine_step_ex(&engine, dt_ms, (uint64_t)now_ms, 20.0, 28.0, 8, &emit_v, &emit_h);
             } else {
                 cb_scroll_engine_step(&engine, dt_ms, (uint64_t)now_ms, &emit_v, &emit_h);
             }
             prev_tick = now_qpc;
         }
-        active_after = ctrl_zoom
-            ? cb_scroll_engine_zoom_active(&engine, CB_SCROLL_ZOOM_STEP)
-            : cb_scroll_engine_active_ex(&engine, min_step);
+        active_after = engine_has_work(mode, ctrl_zoom, quantum_v, quantum_h);
         ReleaseSRWLockExclusive(&scroll_lock);
 
         if (emit_v != 0 || emit_h != 0) {
@@ -290,7 +320,7 @@ static DWORD WINAPI scroll_worker(void *unused)
 
         if (active_after) {
             if (!timer_armed || should_step) {
-                arm_frame_timer(java_mode, ctrl_zoom);
+                arm_frame_timer(mode, ctrl_zoom);
                 timer_armed = 1;
             }
         } else if (timer_armed) {

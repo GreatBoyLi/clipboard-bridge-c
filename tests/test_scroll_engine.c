@@ -226,6 +226,47 @@ int main(void)
         assert(!cb_scroll_engine_zoom_active(&e, 120));
     }
 
+    /* 10. 整行模式（资源管理器等）：只输出整行的量，总距离误差不超过半行。 */
+    assert(cb_scroll_line_quantum(3) == 40);
+    assert(cb_scroll_line_quantum(1) == 120);
+    assert(cb_scroll_line_quantum(6) == 20);
+    assert(cb_scroll_line_quantum(7) == 18);
+    assert(cb_scroll_line_quantum(0) == 40); /* 读取失败按 3 行 */
+    {
+        const double cases[][2] = {
+            /* 输入总量（pt），期望输出（WHEEL_DELTA，系统 3 行/格 → 每行 40） */
+            {-100.0, -120.0}, /* 正好 3 行 */
+            {-50.0, -80.0},   /* 1.5 行：停手后补齐为 2 行 */
+            {-30.0, -40.0},   /* 0.9 行：停手后补 1 行 */
+            {-10.0, 0.0},     /* 0.3 行：不足半行舍去 */
+        };
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+            cb_scroll_engine e;
+            cb_scroll_engine_init(&e, 1.0);
+            uint64_t now = 7000;
+            int sum_v = 0;
+            for (int f = 0; f < 10; ++f) {
+                cb_scroll_event step_ev = {cb_scroll_fp_from_pts(cases[c][0] / 10.0), 0,
+                                           CB_SCROLL_PHASE_TOUCH_ACTIVE};
+                cb_scroll_engine_push(&e, &step_ev, 3, 3, now);
+                int v = 0, h = 0;
+                now += 16;
+                cb_scroll_engine_step_quantized(&e, 16.667, now, 40, 40, &v, &h);
+                assert(v % 40 == 0 && h == 0);
+                sum_v += v;
+            }
+            for (int t = 0; t < 60 && cb_scroll_engine_active_quantized(&e, 40); ++t) {
+                int v = 0, h = 0;
+                now += 16;
+                cb_scroll_engine_step_quantized(&e, 16.667, now, 40, 40, &v, &h);
+                assert(v % 40 == 0);
+                sum_v += v;
+            }
+            assert(sum_v == (int)cases[c][1]);
+            assert(!cb_scroll_engine_active_quantized(&e, 40));
+        }
+    }
+
     puts("120Hz smooth scroll engine and protocol tests passed");
     return 0;
 }

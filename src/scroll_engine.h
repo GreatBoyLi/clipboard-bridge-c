@@ -419,6 +419,79 @@ static inline void cb_scroll_engine_step(
 }
 
 /*
+ * 整行模式：资源管理器等老式控件只按整行滚动，不满一行的滚轮量会被丢弃或攒成突然的跳动。
+ * 每次只输出 quantum（= WHEEL_DELTA / 每格行数，即正好一行）的整数倍，
+ * 余量保留到下一拍；停手后余量超过半行补一行，总距离误差不超过半行。
+ */
+static inline int cb_scroll_step_axis_quantized(
+    double *pending,
+    double *remainder,
+    double alpha,
+    int quantum,
+    int flush_tail,
+    int idle_long
+)
+{
+    double step;
+    if (fabs(*pending) <= 0.05) {
+        step = *pending;
+        *pending = 0.0;
+    } else {
+        step = (*pending) * alpha;
+        *pending -= step;
+    }
+    double total = step + *remainder;
+    int lines = (int)trunc(total / (double)quantum);
+    int emit = lines * quantum;
+    *remainder = total - (double)emit;
+    if (flush_tail && fabs(*pending) < 1e-6 && fabs(*remainder) >= (double)quantum * 0.5) {
+        int extra = *remainder > 0.0 ? quantum : -quantum;
+        emit += extra;
+        *remainder -= (double)extra;
+    }
+    if (idle_long && fabs(*pending) < 1e-6) *remainder = 0.0;
+    return emit;
+}
+
+static inline int cb_scroll_engine_active_quantized(const cb_scroll_engine *e, int quantum)
+{
+    if (fabs(e->pending_y) > 1e-6 || fabs(e->pending_x) > 1e-6) return 1;
+    double half = (double)quantum * 0.5;
+    return fabs(e->remainder_y) >= half || fabs(e->remainder_x) >= half;
+}
+
+static inline void cb_scroll_engine_step_quantized(
+    cb_scroll_engine *e,
+    double dt_ms,
+    uint64_t now_ms,
+    int quantum_v,
+    int quantum_h,
+    int *out_v,
+    int *out_h
+)
+{
+    if (!isfinite(dt_ms) || dt_ms < 1.0) dt_ms = 1.0;
+    else if (dt_ms > 50.0) dt_ms = 50.0;
+    if (quantum_v < 1) quantum_v = 1;
+    if (quantum_h < 1) quantum_h = 1;
+    double tau_ms = e->in_momentum ? 28.0 : 20.0;
+    double alpha = 1.0 - exp(-dt_ms / tau_ms);
+    uint64_t idle_ms = now_ms >= e->last_input_ms ? (now_ms - e->last_input_ms) : 0u;
+    int flush_tail = idle_ms >= 80u;
+    int idle_long = idle_ms >= 250u;
+    *out_v = cb_scroll_step_axis_quantized(&e->pending_y, &e->remainder_y, alpha, quantum_v, flush_tail, idle_long);
+    *out_h = cb_scroll_step_axis_quantized(&e->pending_x, &e->remainder_x, alpha, quantum_h, flush_tail, idle_long);
+}
+
+/* 一行对应的 WHEEL_DELTA 单位：120 / 每格行数，向上取整，限制在 1~120。 */
+static inline int cb_scroll_line_quantum(unsigned lines)
+{
+    if (lines < 1u || lines > 100u) lines = 3u;
+    int q = (int)((120u + lines - 1u) / lines);
+    return q < 1 ? 1 : q > 120 ? 120 : q;
+}
+
+/*
  * Ctrl 缩放模式：以标准单格 WHEEL_DELTA（120）为步进单位，
  * 每拍最多输出一格（±120），防止 draw.io/浏览器因微增量连发导致缩放失控；
  * 剩余未满一格的位移保留累加，反向或抬手时立即清零。
