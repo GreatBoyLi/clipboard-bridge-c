@@ -154,11 +154,11 @@ cl /nologo /std:c11 /utf-8 /W4 /WX /O2 /MT ^
 
 if errorlevel 1 goto failed
 
-REM Test 120Hz smooth scroll math and protocol without changing system settings.
+REM Test scroll-line mapping, lease and restore logic without changing system settings.
 cl /nologo /std:c11 /utf-8 /W4 /WX /O2 /MT ^
-  /I..\src ..\tests\test_scroll_engine.c /Fe:test_scroll_engine.exe
+  /I..\src ..\tests\test_scroll_lines.c /Fe:test_scroll_lines.exe
 if errorlevel 1 goto failed
-test_scroll_engine.exe
+test_scroll_lines.exe
 if errorlevel 1 goto failed
 
 REM Terminal program list used to choose Cmd+C/X/V key combinations.

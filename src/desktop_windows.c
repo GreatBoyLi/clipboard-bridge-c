@@ -555,7 +555,7 @@ static void settings_dialog(void) {
     (void)StringCchCopyW(form.title, 64, L"连接设置");
     (void)StringCchCopyW(form.labels[0], 64, L"本机 Tailscale IPv4 地址（例如 100.64.1.2）");
     (void)StringCchCopyW(form.labels[1], 64, L"端口（1–65535）");
-    (void)StringCchCopyW(form.labels[2], 64, L"平滑滚动同步（1 开启，0 关闭）");
+    (void)StringCchCopyW(form.labels[2], 64, L"滚动行数同步（1 开启，0 关闭）");
     (void)StringCchCopyW(form.values[0], NAME_CAP, config.address);
     (void)StringCchPrintfW(form.values[1], NAME_CAP, L"%lu", (unsigned long)config.port);
     (void)StringCchPrintfW(form.values[2], NAME_CAP, L"%lu", (unsigned long)config.scroll);
@@ -569,7 +569,7 @@ static void settings_dialog(void) {
     port = wcstoul(form.values[1], &end, 10);
     if (!form.values[1][0] || *end || port == 0 || port > 65535 ||
         !(wcscmp(form.values[2], L"0") == 0 || wcscmp(form.values[2], L"1") == 0)) {
-        error_box(L"请输入有效端口；平滑滚动同步只接受 0 或 1。"); return;
+        error_box(L"请输入有效端口；滚动行数同步只接受 0 或 1。"); return;
     }
     previous = config;
     (void)StringCchCopyW(config.address, 16, form.values[0]); config.port = (DWORD)port; config.scroll = (DWORD)(form.values[2][0] - L'0');

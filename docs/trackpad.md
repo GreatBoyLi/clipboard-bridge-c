@@ -1,38 +1,32 @@
-# 妙控板：三指导航与 120Hz 原生比例平滑滚动
+# 妙控板：三指导航与动态滚动行数控制
 
-本版本已用 **端到端 120Hz 平滑滚动引擎** 替换旧版的“动态修改 Windows 系统滚动行数（1~5 行）”方案，彻底消除双重加速、阶梯换档跳变、200ms 冷却锁以及 `WM_SETTINGCHANGE` 全局广播卡顿。
+本功能在不改写 Moonlight 原生滚轮事件的前提下，提供两项妙控板体验增强：
 
-## 工作原理
+1. **三指前进 / 后退**（右滑后退、左滑前进）：仅在 Moonlight 位于前台且已认证连接时触发，通过 `CFRunLoopSource` 即时唤醒事件线程发送 `Alt+Left` / `Alt+Right`。
+2. **两指滚动行数控制（1～5 行）**：滚动事件本身完全交由 Moonlight 原生转发，以保证浏览器、资源管理器、IDE 与经典 Win32 应用的一致兼容性；Mac 端按两指滑动速度动态请求 Windows 临时调整“每次滚动行数”，停止或断开时自动恢复原值。
 
-1. **Mac 端精确拦截触控板滚轮**：
-   - 当官方 Moonlight 位于前台、连接已认证、Windows 端声明就绪且输入来自触控板连续滚动（`IsContinuous == 1`）时拦截 `kCGEventScrollWheel`：
-     - **无修饰键**：直接提取垂直 + 水平原生亚像素增量及触摸/惯性阶段；
-     - **`Shift` + 上下滚动**（如 draw.io / 表格横向平移）：自动还原 macOS 交换到 `Axis2` 的位移，走同样精准的 120Hz 平滑滚轮通道；
-     - **`Control` + 上下滚动**（如 draw.io / 浏览器 / 编辑器缩放）：屏蔽松手惯性并在抬手时立刻发 `STOP`，配合 Windows 端每档标准 `±120` 步进累加，杜绝缩放过冲和乱跳；
-     - **外接实体鼠标滚轮**及 **`Option`/`Command` + 滚动**全部原样透传给 Moonlight。
-   - **三指前进/后退**（右滑后退、左滑前进）通过 `CFRunLoopSource` 即时唤醒事件线程，消除原来的 0~50ms 定时器延迟。
+## 速度阈值（两指滚动行数）
 
-2. **低延迟 UDP 快车道（自动 TCP 回退）**：
-   - 剪贴板文字/图片/文件传输仍走原有 TCP 连接，不会阻塞滚动。
-   - 认证后 Windows 在同一绑定 IP 和端口上开启非阻塞 UDP 套接字并生成 64 位随机令牌；Mac 探测成功后，触控板事件在回调内直接发出 28 字节认证 UDP 数据报（零轮询等待）。
-   - 若网络环境屏蔽 UDP，自动无感使用 `TCP_NODELAY` + 即时唤醒管道回退传输。
+按触控板高度/秒线性映射到 Windows `1～5` 行（四舍五入取整，配合小幅滞回与 200ms 防抖）：
 
-3. **Windows 端 120Hz 去抖注入引擎（零系统设置副作用）**：
-   - **绝不修改 Windows 系统滚动行数**，不再启动独立恢复守护进程；仅只读获取 `SPI_GETWHEELSCROLLLINES` / `SPI_GETWHEELSCROLLCHARS` 用于 1:1 像素比例归一化。
-   - 独立高优先级线程使用高精度定时器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`），空闲时 0% CPU 阻塞等待，首包到达立即输出第一拍。
-   - **应用自适应节拍**：浏览器/VS Code 等现代应用以 **120Hz、最小 ±1 亚像素粒度**注入；当鼠标位于 PyCharm/IntelliJ 等 Java Swing（`SunAwt*`）窗口时，自动切换为 **60Hz + 合并有效步长（≥8 单位）**，避免高频微增量冲刷单线程 EDT 导致卡顿，同时保持总位移 100% 守恒。
-   - **整行模式**：资源管理器、文件选择对话框、桌面、注册表编辑器及老式 Win32 列表/树/文本控件只能按整行滚动，收到不足一行的滚轮量会丢弃或攒成突然跳动。鼠标位于这些窗口时改为 60Hz、每次只输出正好整行的量（`120 / 系统每格行数`），停手后不足一行的余量四舍五入，总距离误差不超过半行。
-   - 触摸期间采用极短去抖时间常数（14ms / Java 20ms）抹平网络包聚簇同时保持跟手；惯性期间采用 22ms / 28ms 滤波；收到 `MayBegin / Began`（手指轻触触控板）或反向滑动、离开 Moonlight、断线时**瞬间清空残余缓冲**，实现 Mac 级一碰即停。
-   - 通过 `SendInput(MOUSEEVENTF_WHEEL / MOUSEEVENTF_HWHEEL)` 以最小 `±1` 亚像素粒度注入，垂直与水平双指滚动均支持。
+- `<= 1.4` 高度/秒：保持 **1 行**（日常慢滑/正常阅读精细滚动，不乱加速）
+- 约 `1.7` 起：**2 行**
+- 约 `2.3` 起：**3 行**
+- 约 `2.9` 起：**4 行**
+- `>= 3.5`～`3.8` 起：**5 行**（快速大幅扫滑长页面）
+
+## 安全恢复机制
+
+- Windows 端使用独立守护子进程通过 `SystemParametersInfoW(SPI_SETWHEELSCROLLLINES, ..., SPIF_SENDCHANGE)` 临时修改当前会话行数，**绝不写入注册表/用户配置文件**（不使用 `SPIF_UPDATEINIFILE`）。
+- 离开 Moonlight、停止滑动超过 500ms、网络断线、超过 1.2 秒未收到续租，或主进程退出/异常结束时，守护进程自动恢复用户原来的滚动行数。
+- 多台 Mac 切换或退出托盘时，托盘程序会等待守护进程恢复完成再继续。
 
 ## 构建与启动
 
-两端均需更新源码并重新编译（停止旧进程后编译）：
+- **Mac**：运行 `bash scripts/build_mac.sh`，在菜单栏打开 `build/Clipboard Bridge.app`，勾选「键盘快捷键映射」与「两指滚动行数控制」（可选「三指前进/后退」）。
+- **Windows**：在 Visual Studio x64 Native Tools Command Prompt 运行 `scripts\build_windows.bat`，在托盘「连接设置」中保持「滚动行数同步」为 `1`。
 
-- **Mac**：运行 `bash scripts/build_mac.sh`，在菜单栏打开 `build/Clipboard Bridge.app`，确认勾选「键盘快捷键映射」与「两指平滑滚动」（可选「三指前进/后退」）。
-- **Windows**：在 Visual Studio x64 Native Tools Command Prompt 运行 `scripts\build_windows.bat`，在托盘程序「连接设置」保持平滑滚动同步为 `1`。
-
-CLI 启动方式保持兼容：
+CLI 启动方式：
 
 ```powershell
 .\build\clipboard-bridge.exe --listen 100.87.202.121 `
@@ -47,19 +41,7 @@ CB_THREE_FINGER=1 CB_SCROLL_LINES=1 \
   --keyboard
 ```
 
-### 可选微调参数
-
-- `CB_SCROLL_SCALE`（Mac 端环境变量，默认 `1.0`，允许范围 `0.1`～`5.0`）：默认为 1:1 贴近 Mac 原生像素位移。若觉得略快可设为 `0.8`，略慢可设为 `1.2`。
-- `CB_SCROLL_INVERT`（Mac 端环境变量或菜单栏勾选「反转滚动方向」）：一键切换自然/传统滚动方向。
-- 兼容别名：Mac 支持 `CB_SMOOTH_SCROLL=1`（等同 `CB_SCROLL_LINES=1`），Windows 支持 `--smooth-scroll`（等同 `--scroll-lines`）。
-
-## 注意事项与边界
-
-- **管理员窗口（UIPI）**：与 Caps Lock 映射相同，非管理员运行 `clipboard-bridge.exe` 时无法向“以管理员身份运行”的窗口（如任务管理器）注入滚动；浏览器、VS Code、资源管理器、Office、微信等日常应用均正常。
-- **浏览器自带平滑滚动**：Chrome / Edge 默认开启 Smooth Scrolling，如希望极致的零延迟跟手感，可在 `chrome://flags/#smooth-scrolling` 中关闭对比体验。
-- **无需 Private API（仅滚动时）**：仅开启「两指平滑滚动」而关闭「三指前进/后退」时，Mac 端不再加载私有 `MultitouchSupport.framework`，完全基于公开 `CGEventTap`。
-
 ## 验证
 
 - Mac 端全量回归与 Sanitizer 检查：`bash scripts/test_mac.sh`、`bash scripts/test_desktop_mac.sh`、`bash scripts/build_mac.sh`。
-- Windows 端在 Visual Studio x64 Native Tools Command Prompt 运行 `scripts\build_windows.bat`，自动编译并执行 `test_scroll_engine.exe` 及全部协议/网络测试。
+- Windows 端在 Visual Studio x64 Native Tools Command Prompt 运行 `scripts\build_windows.bat`，自动编译并执行 `test_scroll_lines.exe` 及全部协议/网络测试。

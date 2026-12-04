@@ -51,8 +51,8 @@ clang "${flags[@]}" -fobjc-arc -framework CoreFoundation -pthread tests/test_mul
 clang "${flags[@]}" tests/test_touch_motion.c -o build/test_touch_motion
 ./build/test_touch_motion
 
-clang "${flags[@]}" tests/test_scroll_engine.c -o build/test_scroll_engine
-./build/test_scroll_engine
+clang "${flags[@]}" tests/test_scroll_lines.c -o build/test_scroll_lines
+./build/test_scroll_lines
 clang "${flags[@]}" src/protocol.c src/content.c src/files.c src/net.c tests/test_scroll_session.c -o build/test_scroll_session
 ./build/test_scroll_session
 

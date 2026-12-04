@@ -1,9 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include <assert.h>
-#include <math.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
 /* 模拟主线程不运行事件循环时的旧缓存，以及直接前台进程查询。 */
 @interface TestApp : NSObject
 @property pid_t pid;
@@ -94,141 +91,30 @@ int main(void) {
         timer_callback(NULL, NULL); assert(emitted == 0); /* 防止组合成 Alt+Ctrl */
         cb_key_reset(&state, 0);
 
-        /* 2. 未启用或 Windows 未就绪时，所有滚动事件必须原样透传给 Moonlight。 */
-        smooth_scroll_enabled = 0;
-        cb_keyboard_scroll_ready(0);
+        /* 2. 无论是否开启滚动行数控制，所有原生滚轮和触控板滚动事件都必须原样交给 Moonlight。 */
+        scroll_lines_enabled = 1;
         {
-            CGEventRef ev = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -6, 3, 0);
-            assert(key_callback(NULL, kCGEventScrollWheel, ev, NULL) == ev);
-            CFRelease(ev);
-        }
-
-        /* 3. 开启平滑滚动且对端就绪：触控板连续滚动被拦截并精准编码（含垂直+水平+阶段+方向开关）。 */
-        smooth_scroll_enabled = 1;
-        scroll_scale = 1.0;
-        scroll_invert = 0;
-        cb_keyboard_scroll_ready(1);
-        {
-            /* 非连续滚轮（外接鼠标）必须透传。 */
+            CGEventRef pad = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -6, 3, 0);
             CGEventRef mouse = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitLine, 1, -3, 0, 0);
+            CGEventRef ctrl_pad = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, 5, 0, 0);
+            CGEventSetFlags(ctrl_pad, kCGEventFlagMaskControl);
+            assert(key_callback(NULL, kCGEventScrollWheel, pad, NULL) == pad);
+            assert(CGEventGetIntegerValueField(pad, kCGScrollWheelEventPointDeltaAxis1) == -6);
+            assert(CGEventGetIntegerValueField(pad, kCGScrollWheelEventPointDeltaAxis2) == 3);
             assert(key_callback(NULL, kCGEventScrollWheel, mouse, NULL) == mouse);
-            CFRelease(mouse);
-
-            /* 连续触控板垂直+水平滚动被拦截（返回 NULL）并进入 TCP 回退队列。 */
-            CGEventRef pad = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -5, 2, 0);
-            CGEventSetIntegerValueField(pad, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
-            assert(key_callback(NULL, kCGEventScrollWheel, pad, NULL) == NULL);
+            assert(key_callback(NULL, kCGEventScrollWheel, ctrl_pad, NULL) == ctrl_pad);
             CFRelease(pad);
-
-            /* 连续第二帧同相滚动自动合并，保留总位移不丢步（默认反转以匹配 Windows 方向）。 */
-            CGEventRef pad2 = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -3, 1, 0);
-            CGEventSetIntegerValueField(pad2, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
-            assert(key_callback(NULL, kCGEventScrollWheel, pad2, NULL) == NULL);
-            CFRelease(pad2);
-
-            cb_scroll_event got = {0};
-            assert(cb_keyboard_scroll_take(&got) == 1);
-            assert(got.dy_fp == cb_scroll_fp_from_pts(8.0));
-            assert(got.dx_fp == cb_scroll_fp_from_pts(-3.0));
-            assert(got.phase == CB_SCROLL_PHASE_TOUCH_ACTIVE);
-            assert(cb_keyboard_scroll_take(&got) == 0);
-
-            /* 开启 scroll_invert 后方向反转。 */
-            scroll_invert = 1;
-            CGEventRef inv = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -4, 2, 0);
-            CGEventSetIntegerValueField(inv, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
-            assert(key_callback(NULL, kCGEventScrollWheel, inv, NULL) == NULL);
-            CFRelease(inv);
-            assert(cb_keyboard_scroll_take(&got) == 1);
-            assert(got.dy_fp == cb_scroll_fp_from_pts(-4.0));
-            assert(got.dx_fp == cb_scroll_fp_from_pts(2.0));
-            scroll_invert = 0;
-
-            /* 按住 Shift 上下滚动时，macOS 会把位移换到 Axis2；必须还原为纵向增量走平滑引擎。 */
-            CGEventRef shift_pan = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, 0, -6, 0);
-            CGEventSetFlags(shift_pan, kCGEventFlagMaskShift);
-            CGEventSetIntegerValueField(shift_pan, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
-            assert(key_callback(NULL, kCGEventScrollWheel, shift_pan, NULL) == NULL);
-            CFRelease(shift_pan);
-            assert(cb_keyboard_scroll_take(&got) == 1);
-            assert(got.dy_fp == cb_scroll_fp_from_pts(6.0) && got.dx_fp == 0);
-
-            /* 按住 Control 缩放时走精确缩放引擎，屏蔽松手惯性并在抬手时发 STOP。 */
-            CGEventRef ctrl_zoom = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -5, 0, 0);
-            CGEventSetFlags(ctrl_zoom, kCGEventFlagMaskControl);
-            CGEventSetIntegerValueField(ctrl_zoom, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
-            assert(key_callback(NULL, kCGEventScrollWheel, ctrl_zoom, NULL) == NULL);
-            CFRelease(ctrl_zoom);
-            assert(cb_keyboard_scroll_take(&got) == 1 && got.dy_fp == cb_scroll_fp_from_pts(5.0));
-
-            CGEventRef ctrl_mom = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -10, 0, 0);
-            CGEventSetFlags(ctrl_mom, kCGEventFlagMaskControl);
-            CGEventSetIntegerValueField(ctrl_mom, kCGScrollWheelEventMomentumPhase, kCGMomentumScrollPhaseContinue);
-            assert(key_callback(NULL, kCGEventScrollWheel, ctrl_mom, NULL) == NULL);
-            CFRelease(ctrl_mom);
-            assert(cb_keyboard_scroll_take(&got) == 0); /* 缩放惯性被吞掉，不产生过冲 */
-
-            CGEventRef ctrl_end = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, 0, 0, 0);
-            CGEventSetFlags(ctrl_end, kCGEventFlagMaskControl);
-            CGEventSetIntegerValueField(ctrl_end, kCGScrollWheelEventScrollPhase, kCGScrollPhaseEnded);
-            assert(key_callback(NULL, kCGEventScrollWheel, ctrl_end, NULL) == NULL);
-            CFRelease(ctrl_end);
-            assert(cb_keyboard_scroll_take(&got) == 1 && got.phase == CB_SCROLL_PHASE_STOP);
-
-            /* 按住 Command / Option 时仍透传给 Moonlight，并先发送可靠 STOP。 */
-            CGEventRef warm = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -2, 0, 0);
-            assert(key_callback(NULL, kCGEventScrollWheel, warm, NULL) == NULL);
-            CFRelease(warm);
-            assert(cb_keyboard_scroll_take(&got) == 1);
-            CGEventRef cmd_scroll = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, 4, 0, 0);
-            CGEventSetFlags(cmd_scroll, kCGEventFlagMaskCommand);
-            assert(key_callback(NULL, kCGEventScrollWheel, cmd_scroll, NULL) == cmd_scroll);
-            CFRelease(cmd_scroll);
-            assert(cb_keyboard_scroll_take(&got) == 1 && got.phase == CB_SCROLL_PHASE_STOP);
-
-            /* 切走 Moonlight 前台时，自动发送 STOP 并对其他应用原样透传滚动。 */
-            CGEventRef mom = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -10, 0, 0);
-            CGEventSetIntegerValueField(mom, kCGScrollWheelEventMomentumPhase, kCGMomentumScrollPhaseContinue);
-            assert(key_callback(NULL, kCGEventScrollWheel, mom, NULL) == NULL);
-            CFRelease(mom);
-            focus_pid = 100;
-            CGEventRef other = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -4, 0, 0);
-            assert(key_callback(NULL, kCGEventScrollWheel, other, NULL) == other);
-            CFRelease(other);
-            assert(cb_keyboard_scroll_take(&got) == 1 && got.phase == CB_SCROLL_PHASE_STOP);
-            focus_pid = 200;
-            assert(check_context());
+            CFRelease(mouse);
+            CFRelease(ctrl_pad);
+            assert(emitted == 0);
         }
 
-        /* 4. UDP 快车道直发验证：回调直接发出 28 字节认证数据报，不进 TCP 队列。 */
-        {
-            int pair[2];
-            assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == 0);
-            const unsigned char tok[CB_SCROLL_TOKEN_SIZE] = {9, 8, 7, 6, 5, 4, 3, 2};
-            cb_keyboard_scroll_udp_set(pair[0], tok, 1);
+        /* 3. 未开启或无两指速度采样时，行数控制返回 0（恢复原值）。 */
+        assert(cb_keyboard_scroll_lines() == 0);
+        scroll_lines_enabled = 0;
+        assert(cb_keyboard_scroll_lines() == 0);
 
-            CGEventRef udp_ev = CGEventCreateScrollWheelEvent2(event_source, kCGScrollEventUnitPixel, 2, -7, -2, 0);
-            CGEventSetIntegerValueField(udp_ev, kCGScrollWheelEventScrollPhase, kCGScrollPhaseBegan);
-            assert(key_callback(NULL, kCGEventScrollWheel, udp_ev, NULL) == NULL);
-            CFRelease(udp_ev);
-
-            cb_scroll_event queued = {0};
-            assert(cb_keyboard_scroll_take(&queued) == 0);
-            unsigned char pkt[CB_SCROLL_UDP_SIZE];
-            assert(recv(pair[1], pkt, sizeof(pkt), 0) == (ssize_t)sizeof(pkt));
-            uint32_t seq = 0;
-            cb_scroll_event decoded = {0};
-            assert(cb_scroll_decode_udp(pkt, tok, &seq, &decoded) == 0);
-            assert(seq == 1 && decoded.dy_fp == cb_scroll_fp_from_pts(7.0) &&
-                   decoded.dx_fp == cb_scroll_fp_from_pts(2.0) &&
-                   decoded.phase == CB_SCROLL_PHASE_TOUCH_BEGIN);
-
-            cb_keyboard_scroll_udp_set(-1, NULL, 0);
-            close(pair[0]);
-            close(pair[1]);
-        }
-
-        /* 5. 关闭三指或断线后不投递导航。 */
+        /* 4. 关闭三指或断线后不投递导航。 */
         three_finger_enabled = 0;
         queue_touch_navigation(123, 200); assert(navigation_key == 0);
         three_finger_enabled = 1;
@@ -238,6 +124,6 @@ int main(void) {
         assert(emitted == 0);
 
         CFRelease(event_source); event_source = NULL;
-        puts("Trackpad smooth scroll and gesture routing tests passed");
+        puts("Trackpad native scroll passthrough and gesture routing tests passed");
     }
 }

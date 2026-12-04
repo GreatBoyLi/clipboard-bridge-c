@@ -1,5 +1,5 @@
-/* 真实主程序会话的网络模拟：平滑滚动能力协商、TCP 回退事件发送、UDP 确认及断线清理。
- * 不读取剪贴板，不向系统发送输入。 */
+/* 真实主程序会话的网络模拟：能力协商、行数下发、200ms 活跃续租、立即释放 0 及旧帧兼容。
+ * 不读取剪贴板，不修改 Windows 系统设置。 */
 #include <assert.h>
 #define main cb_application_main
 #define cb_net_wait test_wait
@@ -13,29 +13,35 @@
 #undef cb_net_write
 #undef cb_net_now
 
-static int step, capability, writes, body_pending, ready_state, udp_active_state;
-static cb_scroll_event sent_events[8];
-static unsigned char test_caps_body[CB_SCROLL_CAPS_BODY_SIZE];
+static int step, mode, writes, body_pending;
+static unsigned char sent_lines[8];
 
+/* mode: 0=无能力协商，1=收到 CB_SCROLL_CAPS，2=收到旧版 CB_SMOOTH_SCROLL_CAPS 应静默忽略 */
 int test_wait(cb_socket s, int w, unsigned t)
 {
     (void)s; (void)w; (void)t;
     ++step;
-    if (step > 5) return -1;
-    return (step == 2 && capability) ? 1 : 0;
+    if (step > 6) return -1;
+    return (step == 2 && mode != 0) ? 1 : 0;
 }
 uint64_t test_now(void) { return (uint64_t)step * 100; }
 
 int test_read(cb_socket s, void *out, size_t n, unsigned t)
 {
     (void)s; (void)t;
-    if (n == CB_HEADER_SIZE) {
-        cb_header h = {CB_SMOOTH_SCROLL_CAPS, 0, CB_SCROLL_CAPS_BODY_SIZE};
+    if (mode == 1) {
+        assert(n == CB_HEADER_SIZE);
+        cb_header h = {CB_SCROLL_CAPS, 0, 0};
         cb_encode_header(out, &h);
         return 0;
     }
-    assert(n == CB_SCROLL_CAPS_BODY_SIZE);
-    memcpy(out, test_caps_body, CB_SCROLL_CAPS_BODY_SIZE);
+    if (n == CB_HEADER_SIZE) {
+        cb_header h = {CB_SMOOTH_SCROLL_CAPS, 0, 12};
+        cb_encode_header(out, &h);
+        return 0;
+    }
+    assert(n == 12);
+    memset(out, 0, n);
     return 0;
 }
 
@@ -45,11 +51,11 @@ int test_write(cb_socket s, const void *data, size_t n, unsigned t)
     if (!body_pending) {
         cb_header h;
         assert(n == CB_HEADER_SIZE && cb_decode_header(data, &h) == 0);
-        assert(h.type == CB_SMOOTH_SCROLL_EVENT && h.sequence == 0 && h.length == CB_SCROLL_EVENT_BODY_SIZE);
+        assert(h.type == CB_SCROLL_LINES && h.sequence == 0 && h.length == 1);
         body_pending = 1;
     } else {
-        assert(n == CB_SCROLL_EVENT_BODY_SIZE);
-        assert(cb_scroll_decode_event(data, &sent_events[writes++]) == 0);
+        assert(n == 1 && writes < 8);
+        sent_lines[writes++] = *(const unsigned char *)data;
         body_pending = 0;
     }
     return 0;
@@ -73,50 +79,30 @@ void cb_keyboard_caps_ready(int ready) { (void)ready; }
 unsigned cb_keyboard_caps_take(void) { return 0; }
 int cb_keyboard_take_paste(void) { return 0; }
 void cb_keyboard_finish_paste(int s) { (void)s; }
-void cb_keyboard_scroll_ready(int ready) { ready_state = ready; }
-void cb_keyboard_scroll_udp_set(int fd, const unsigned char token[CB_SCROLL_TOKEN_SIZE], int active) {
-    (void)fd; (void)token; udp_active_state = active;
-}
+unsigned cb_keyboard_scroll_lines(void) { return step <= 4 ? 3u : 0u; }
 int cb_keyboard_wake_fd(void) { return -1; }
 void cb_keyboard_wake_drain(void) { }
-int cb_keyboard_foreground_enabled(void) {return 0;}
-void cb_keyboard_set_windows_terminal(int kind) {(void)kind;}
-
-static int emitted_index;
-int cb_keyboard_scroll_take(cb_scroll_event *out)
-{
-    if (!ready_state || emitted_index >= 2) return 0;
-    if (emitted_index == 0) {
-        *out = (cb_scroll_event){cb_scroll_fp_from_pts(-12.0), cb_scroll_fp_from_pts(4.0),
-                                 CB_SCROLL_PHASE_TOUCH_ACTIVE};
-    } else {
-        *out = (cb_scroll_event){0, 0, CB_SCROLL_PHASE_STOP};
-    }
-    ++emitted_index;
-    return 1;
-}
+int cb_keyboard_foreground_enabled(void) { return 0; }
+void cb_keyboard_set_windows_terminal(int kind) { (void)kind; }
 
 int main(void)
 {
-    const unsigned char token[CB_SCROLL_TOKEN_SIZE] = {1, 2, 3, 4, 5, 6, 7, 8};
-    /* udp_port = 0 测试纯 TCP 回退链路。 */
-    cb_scroll_encode_caps(test_caps_body, token, 0, CB_SCROLL_CAP_SMOOTH);
-
-    /* 未收到能力协商时，绝不发送平滑滚动消息。 */
-    capability = 0; step = writes = body_pending = emitted_index = ready_state = 0;
+    /* 未收到能力协商时，绝不发送滚动行数消息。 */
+    mode = 0; step = writes = body_pending = 0;
     run_session(1);
-    assert(writes == 0 && ready_state == 0);
+    assert(writes == 0);
 
-    /* 收到能力协商后，发送事件并在断开时复位就绪状态。 */
-    capability = 1; step = writes = body_pending = emitted_index = ready_state = 0;
+    /* 收到 CB_SCROLL_CAPS 后：首次下发 3，200ms 续租一次 3，回落为 0 时立即释放且不重复发送。 */
+    mode = 1; step = writes = body_pending = 0;
     run_session(1);
-    assert(writes == 2);
-    assert(sent_events[0].dy_fp == cb_scroll_fp_from_pts(-12.0));
-    assert(sent_events[0].dx_fp == cb_scroll_fp_from_pts(4.0));
-    assert(sent_events[0].phase == CB_SCROLL_PHASE_TOUCH_ACTIVE);
-    assert(sent_events[1].phase == CB_SCROLL_PHASE_STOP);
-    assert(ready_state == 0 && udp_active_state == 0);
+    assert(writes == 3);
+    assert(sent_lines[0] == 3 && sent_lines[1] == 3 && sent_lines[2] == 0);
 
-    puts("Smooth scroll session negotiation, fallback and teardown tests passed");
+    /* 收到未升级对端的 CB_SMOOTH_SCROLL_CAPS 时不断开、也不误发滚动行数。 */
+    mode = 2; step = writes = body_pending = 0;
+    run_session(1);
+    assert(writes == 0 && step == 7);
+
+    puts("Scroll line session negotiation, renewal and release tests passed");
     return 0;
 }

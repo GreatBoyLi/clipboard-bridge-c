@@ -1,6 +1,6 @@
 # Clipboard Bridge C
 
-通过 Tailscale 在 macOS 与 Windows 之间双向同步纯文本、图片、普通文件和文件夹。Mac 端可以为官方 Moonlight 提供 Command 快捷键映射、三指前进/后退以及 120Hz 原生比例双指平滑滚动（垂直 + 水平）。
+通过 Tailscale 在 macOS 与 Windows 之间双向同步纯文本、图片、普通文件和文件夹。Mac 端可以为官方 Moonlight 提供 Mac 风格快捷键映射、三指前进/后退以及按两指速度动态调节 Windows 滚动行数（1–5 行，滚动本身由 Moonlight 原生处理）。
 
 - [菜单栏、托盘与多台 Mac 配对](docs/desktop.md)
 - [图片同步、编译与启动](docs/images.md)

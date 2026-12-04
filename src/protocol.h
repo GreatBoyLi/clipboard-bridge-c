@@ -61,7 +61,7 @@ enum {
     CB_ACK  = 3,
     CB_PING = 4,
     CB_PONG = 5,
-    CB_SCROLL_CAPS = 6, /* Windows 声明已启用行数控制，正文为空 */
+    CB_SCROLL_CAPS = 6, /* 双向复用：Windows->Mac 声明行数控制就绪；Mac->Windows 请求前台程序类别 */
     CB_SCROLL_LINES = 7, /* 正文一字节：0 恢复，1~5 临时行数 */
     CB_IMAGE_BEGIN = 8, /* 12 字节格式及长度；非零剪贴板序号 */
     CB_IMAGE_CHUNK = 9, /* 1~16384 字节；沿用 BEGIN 序号 */
@@ -81,8 +81,9 @@ enum {
 };
 
 /*
- * Mac 请求 Windows 上报前台程序类别。沿用已停用的 CB_SCROLL_CAPS 编号：
- * 两端此前的版本都会静默忽略该消息，新旧版本混用时不会断开连接。
+ * Mac 请求 Windows 上报前台程序类别。与 CB_SCROLL_CAPS 共用编号 6 但方向相反
+ * （Windows -> Mac 表示行数控制就绪；Mac -> Windows 表示请求前台程序类别），
+ * 新旧版本混用时也不会断开连接。
  */
 #define CB_FOREGROUND_HELLO CB_SCROLL_CAPS
 

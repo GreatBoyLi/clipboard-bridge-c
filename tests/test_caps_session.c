@@ -37,9 +37,7 @@ int test_write(cb_socket s,const void *p,size_t n,unsigned t) {
 int cb_keyboard_caps_enabled(void) {return 1;}
 void cb_keyboard_caps_ready(int v) {ready_seen=v;}
 unsigned cb_keyboard_caps_take(void) {assert(ready_seen);if(taken++)return 0;return CB_CAPS_SHORT;}
-void cb_keyboard_scroll_ready(int ready) {(void)ready;}
-void cb_keyboard_scroll_udp_set(int fd,const unsigned char token[CB_SCROLL_TOKEN_SIZE],int active) {(void)fd;(void)token;(void)active;}
-int cb_keyboard_scroll_take(cb_scroll_event *out) {(void)out;return 0;}
+unsigned cb_keyboard_scroll_lines(void) {return 0;}
 int cb_keyboard_wake_fd(void) {return -1;}
 void cb_keyboard_wake_drain(void) {}
 int cb_keyboard_foreground_enabled(void) {return 0;}

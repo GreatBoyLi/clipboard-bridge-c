@@ -4,33 +4,27 @@
 #include "keyboard_map.h"
 #include "mac_hotkeys.h"
 #include "protocol.h"
-#include "scroll_engine.h"
+#include "scroll_lines.h"
 #include "multitouch.h"
 #include "caps_hold.h"
 #include "caps_hid.h"
 #include <fcntl.h>
-#include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
-/* 所有映射状态只由事件线程访问；主线程只通过互斥锁传递连接/粘贴/滚动状态。 */
+/* 所有映射状态只由事件线程访问；主线程只通过互斥锁传递连接/粘贴状态。 */
 static pthread_t worker;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t udp_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t started = PTHREAD_COND_INITIALIZER;
 static int running, startup_status, connected, redo_mode, stopping;
 /* 0=无请求，1=等待取快照，2=等待文字队列清空，3=可执行，4=取消。 */
 static int paste_phase;
 static pid_t paste_pid;
 /* 主线程/底层触点线程交接 swipe 请求，实际按键由事件线程即时唤醒发送。 */
-static int three_finger_enabled, smooth_scroll_enabled, smooth_peer_ready;
-static double scroll_scale = 1.0;
-static int scroll_invert;
-static int scroll_in_flight;
+static int three_finger_enabled, scroll_lines_enabled;
 static unsigned short navigation_key;
 static pid_t navigation_pid;
 static CFAbsoluteTime navigation_time;
@@ -55,16 +49,8 @@ typedef struct { unsigned action; pid_t pid; uint64_t time; } caps_request;
 static caps_request caps_queue[8];
 static unsigned caps_head, caps_count;
 static pid_t target_pid;
-/* TCP 回退平滑滚动队列（有界，连续同相增量合并）与主循环唤醒管道。 */
-#define CB_SCROLL_QUEUE_CAP 64u
-static cb_scroll_event scroll_queue[CB_SCROLL_QUEUE_CAP];
-static unsigned scroll_head, scroll_count;
+/* 主循环即时唤醒管道（用于粘贴和 Caps Lock 请求）。 */
 static int wake_pipe[2] = {-1, -1};
-/* UDP 平滑滚动快车道（独立轻量锁，回调内仅执行非阻塞 send）。 */
-static int scroll_udp_fd = -1;
-static int scroll_udp_active;
-static unsigned char scroll_udp_token[CB_SCROLL_TOKEN_SIZE];
-static uint32_t scroll_udp_seq;
 /* 可选诊断只报告前台状态、修饰键和专用组合键，不记录正文或普通输入。 */
 static int debug_enabled;
 static unsigned debug_events;
@@ -195,71 +181,7 @@ static void sync_mods(CGEventTapProxy proxy, unsigned wanted, CGEventFlags extra
     }
 }
 
-static int32_t clamp_fp_sum(int32_t a, int32_t b)
-{
-    long long s = (long long)a + (long long)b;
-    if (s > CB_SCROLL_MAX_FP) return CB_SCROLL_MAX_FP;
-    if (s < -CB_SCROLL_MAX_FP) return -CB_SCROLL_MAX_FP;
-    return (int32_t)s;
-}
-
-static void enqueue_scroll_tcp(cb_scroll_event ev)
-{
-    int notify = 0;
-    pthread_mutex_lock(&mutex);
-    if (connected && smooth_peer_ready && smooth_scroll_enabled) {
-        int pure_motion = (ev.phase == CB_SCROLL_PHASE_TOUCH_ACTIVE ||
-                           ev.phase == CB_SCROLL_PHASE_MOMENTUM ||
-                           ev.phase == 0);
-        if (ev.phase & (CB_SCROLL_PHASE_STOP | CB_SCROLL_PHASE_TOUCH_BEGIN)) {
-            /* 停止或新触摸立即生效，清空陈旧排队的旧增量。 */
-            scroll_head = 0;
-            scroll_count = 0;
-        }
-        if (scroll_count > 0 && pure_motion) {
-            unsigned last_idx = (scroll_head + scroll_count - 1u) % CB_SCROLL_QUEUE_CAP;
-            if (scroll_queue[last_idx].phase == ev.phase) {
-                scroll_queue[last_idx].dy_fp = clamp_fp_sum(scroll_queue[last_idx].dy_fp, ev.dy_fp);
-                scroll_queue[last_idx].dx_fp = clamp_fp_sum(scroll_queue[last_idx].dx_fp, ev.dx_fp);
-                notify = 1;
-                pthread_mutex_unlock(&mutex);
-                wake_main_loop();
-                return;
-            }
-        }
-        if (scroll_count == CB_SCROLL_QUEUE_CAP) {
-            /* 队列满时丢弃最旧条目，优先保留最新滚动状态。 */
-            scroll_head = (scroll_head + 1u) % CB_SCROLL_QUEUE_CAP;
-            scroll_count--;
-        }
-        unsigned tail = (scroll_head + scroll_count) % CB_SCROLL_QUEUE_CAP;
-        scroll_queue[tail] = ev;
-        scroll_count++;
-        notify = 1;
-    }
-    pthread_mutex_unlock(&mutex);
-    if (notify) wake_main_loop();
-}
-
-static void dispatch_scroll_event(cb_scroll_event ev, int force_tcp)
-{
-    if (!force_tcp) {
-        int sent_udp = 0;
-        pthread_mutex_lock(&udp_mutex);
-        if (scroll_udp_active && scroll_udp_fd >= 0) {
-            unsigned char pkt[CB_SCROLL_UDP_SIZE];
-            if (++scroll_udp_seq == 0) scroll_udp_seq = 1;
-            cb_scroll_encode_udp(pkt, scroll_udp_token, scroll_udp_seq, &ev);
-            ssize_t n = send(scroll_udp_fd, pkt, sizeof(pkt), 0);
-            if (n == (ssize_t)sizeof(pkt)) sent_udp = 1;
-        }
-        pthread_mutex_unlock(&udp_mutex);
-        if (sent_udp) return;
-    }
-    enqueue_scroll_tcp(ev);
-}
-
-/* 离开 Moonlight、断线或退出时，只向原进程释放已转换的按键并停止残留滚动。 */
+/* 离开 Moonlight、断线或退出时，只向原进程释放已转换的按键。 */
 static void release_state(void)
 {
     if (target_pid > 0) {
@@ -269,10 +191,6 @@ static void release_state(void)
                 post_key(NULL, held->output, 0, forwarded_mods);
         }
         sync_mods(NULL, 0, 0);
-    }
-    if (scroll_in_flight) {
-        scroll_in_flight = 0;
-        dispatch_scroll_event((cb_scroll_event){0, 0, CB_SCROLL_PHASE_STOP}, 1);
     }
     cb_key_reset(&state, redo_mode);
     cb_caps_cancel(&caps_hold);
@@ -650,39 +568,6 @@ unsigned cb_keyboard_caps_take(void)
     return action;
 }
 
-/*
- * 提取 Mac 原生亚像素滚动增量（单位：逻辑点）。
- * macOS 触控板事件在 FixedPtDeltaAxis*（16.16 定点）中保留亚像素分数（值为像素/10），
- * 当其与整数 PointDeltaAxis* 一致时优先使用定点数，确保极慢微滑不丢像素。
- */
-static double extract_axis_points(CGEventRef event, CGEventField pt_field, CGEventField fix_field)
-{
-    double pt = (double)CGEventGetIntegerValueField(event, pt_field);
-    double fix = CGEventGetDoubleValueField(event, fix_field) * 10.0;
-    if (isfinite(fix) && fabs(fix) > 1e-6 && fabs(fix - pt) <= 1.5) {
-        return fix;
-    }
-    return isfinite(pt) ? pt : 0.0;
-}
-
-static uint8_t extract_scroll_phase(CGEventRef event)
-{
-    int64_t sp = CGEventGetIntegerValueField(event, kCGScrollWheelEventScrollPhase);
-    int64_t mp = CGEventGetIntegerValueField(event, kCGScrollWheelEventMomentumPhase);
-    uint8_t phase = 0;
-    if (sp == kCGScrollPhaseMayBegin || sp == kCGScrollPhaseBegan)
-        phase |= CB_SCROLL_PHASE_TOUCH_BEGIN;
-    if (sp == kCGScrollPhaseChanged)
-        phase |= CB_SCROLL_PHASE_TOUCH_ACTIVE;
-    if (sp == kCGScrollPhaseEnded || sp == kCGScrollPhaseCancelled)
-        phase |= CB_SCROLL_PHASE_TOUCH_END;
-    if (mp == kCGMomentumScrollPhaseBegin || mp == kCGMomentumScrollPhaseContinue)
-        phase |= CB_SCROLL_PHASE_MOMENTUM;
-    if (mp == kCGMomentumScrollPhaseEnd)
-        phase |= CB_SCROLL_PHASE_MOMENTUM_END;
-    return phase;
-}
-
 static int primary_modifier(unsigned short key)
 {
     return key == 54 || key == 55 || key == 56 || key == 58 ||
@@ -703,62 +588,9 @@ static CGEventRef key_callback(CGEventTapProxy proxy, CGEventType type,
         if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == CB_SYNTHETIC_KEY_TAG) {
             return event;
         }
+        /* 所有滚轮与触控板滚动事件完全交由 Moonlight 原生处理，绝不拦截或改写。 */
         if (type == kCGEventScrollWheel) {
-            if (!smooth_scroll_enabled) return event;
-            pthread_mutex_lock(&mutex);
-            int peer_ready = smooth_peer_ready && connected;
-            pthread_mutex_unlock(&mutex);
-            if (!peer_ready || !check_context()) return event;
-            /* 外接实体鼠标滚轮原样透传给 Moonlight，仅接管触控板连续滚动。 */
-            if (!CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous)) return event;
-            /* 接管无修饰键、Shift（精确横滚）及 Control（精确缩放）；Option/Command 仍透传。 */
-            CGEventFlags flags = CGEventGetFlags(event);
-            unsigned mods = physical_mods(flags);
-            if (wait_neutral || (mods & ~(CB_MOD_SHIFT | CB_MOD_CONTROL)) != 0) {
-                if (scroll_in_flight) {
-                    scroll_in_flight = 0;
-                    dispatch_scroll_event((cb_scroll_event){0, 0, CB_SCROLL_PHASE_STOP}, 1);
-                }
-                return event;
-            }
-            uint8_t phase = extract_scroll_phase(event);
-            /* 按住 Control 缩放时屏蔽松手惯性，手指一停缩放即停，杜绝过冲。 */
-            if (mods & CB_MOD_CONTROL) {
-                if (phase & (CB_SCROLL_PHASE_MOMENTUM | CB_SCROLL_PHASE_MOMENTUM_END)) {
-                    return NULL;
-                }
-                if (phase & CB_SCROLL_PHASE_TOUCH_END) {
-                    scroll_in_flight = 0;
-                    dispatch_scroll_event((cb_scroll_event){0, 0, CB_SCROLL_PHASE_STOP}, 0);
-                    return NULL;
-                }
-            }
-            double dir = scroll_invert ? 1.0 : -1.0;
-            double dy_raw = extract_axis_points(event,
-                kCGScrollWheelEventPointDeltaAxis1, kCGScrollWheelEventFixedPtDeltaAxis1);
-            double dx_raw = extract_axis_points(event,
-                kCGScrollWheelEventPointDeltaAxis2, kCGScrollWheelEventFixedPtDeltaAxis2);
-            if (mods & CB_MOD_SHIFT) {
-                /* macOS 按住 Shift 上下滚动时会自动把 Axis1 交换到 Axis2；
-                 * 还原回纵向增量，让 Windows 收到平滑的 Shift+WM_MOUSEWHEEL 横向平移。 */
-                if (fabs(dx_raw) > fabs(dy_raw)) {
-                    dy_raw = dx_raw;
-                }
-                dx_raw = 0.0;
-            }
-            double dy_pts = dy_raw * scroll_scale * dir;
-            double dx_pts = dx_raw * scroll_scale * dir;
-            cb_scroll_event scroll_ev = {
-                cb_scroll_fp_from_pts(dy_pts),
-                cb_scroll_fp_from_pts(dx_pts),
-                phase
-            };
-            if (scroll_ev.dy_fp != 0 || scroll_ev.dx_fp != 0 || scroll_ev.phase != 0) {
-                scroll_in_flight = (scroll_ev.phase & CB_SCROLL_PHASE_MOMENTUM_END) ? 0 : 1;
-                dispatch_scroll_event(scroll_ev, 0);
-            }
-            /* 已接管并直发 Windows 120Hz 引擎，不再让 Moonlight 重复转发粗糙滚轮。 */
-            return NULL;
+            return event;
         }
         if (debug_enabled && debug_events == 0) {
             fprintf(stderr, "[keyboard] event tap received its first keyboard event\n");
@@ -951,7 +783,6 @@ static void *event_thread(void *unused)
         event_source = CGEventSourceCreate(kCGEventSourceStatePrivate);
         CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) |
             CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged);
-        if (smooth_scroll_enabled) mask |= CGEventMaskBit(kCGEventScrollWheel);
         tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
             kCGEventTapOptionDefault, mask, key_callback, NULL);
         CFRunLoopSourceRef source = tap ? CFMachPortCreateRunLoopSource(NULL, tap, 0) : NULL;
@@ -994,16 +825,6 @@ static void *event_thread(void *unused)
         if (event_source) { CFRelease(event_source); event_source = NULL; }
         return NULL;
     }
-}
-
-static double parse_scroll_scale(void)
-{
-    const char *text = getenv("CB_SCROLL_SCALE");
-    if (!text || !*text) return 1.0;
-    char *end = NULL;
-    double value = strtod(text, &end);
-    if (!end || *end != '\0' || !isfinite(value) || value < 0.1 || value > 5.0) return 1.0;
-    return value;
 }
 
 static void close_wake_pipe(void)
@@ -1077,18 +898,12 @@ int cb_keyboard_init(int redo_shift_z)
     const char *scroll_option = getenv("CB_SCROLL_LINES");
     const char *smooth_option = getenv("CB_SMOOTH_SCROLL");
     three_finger_enabled = swipe_option && strcmp(swipe_option, "1") == 0;
-    smooth_scroll_enabled = (scroll_option && strcmp(scroll_option, "1") == 0) ||
-                            (smooth_option && strcmp(smooth_option, "1") == 0);
-    scroll_scale = parse_scroll_scale();
-    const char *invert_option = getenv("CB_SCROLL_INVERT");
-    scroll_invert = invert_option && strcmp(invert_option, "1") == 0;
+    scroll_lines_enabled = (scroll_option && strcmp(scroll_option, "1") == 0) ||
+                           (smooth_option && strcmp(smooth_option, "1") == 0);
     const char *cmd_tab_option = getenv("CB_CMD_TAB_WIN");
     cmd_tab_windows = !(cmd_tab_option && strcmp(cmd_tab_option, "0") == 0);
     mac_cmd_tab_active = 0;
     load_mac_hotkeys();
-    smooth_peer_ready = 0;
-    scroll_in_flight = 0;
-    scroll_head = scroll_count = 0;
     const char *caps_option = getenv("CB_CAPS_KEY");
     caps_enabled = caps_option && strcmp(caps_option, "1") == 0;
     caps_peer_ready = 0;
@@ -1115,15 +930,16 @@ int cb_keyboard_init(int redo_shift_z)
     pthread_mutex_unlock(&mutex);
     running = 1;
     if (!ok) { cb_keyboard_close(); return -1; }
-    if (three_finger_enabled) {
+    if (three_finger_enabled || scroll_lines_enabled) {
         if (cb_touch_start(touch_context, queue_touch_navigation, debug_enabled) != 0) {
             cb_keyboard_close();
             return -1;
         }
-        puts("Raw three-finger navigation enabled (right=back, left=forward).");
+        if (three_finger_enabled)
+            puts("Raw three-finger navigation enabled (right=back, left=forward).");
     }
-    if (smooth_scroll_enabled)
-        printf("Smooth trackpad scrolling enabled (1:1 Mac scale=%.2f; waiting for Windows engine).\n", scroll_scale);
+    if (scroll_lines_enabled)
+        puts("Windows scroll line control enabled (linear 1-5; native scroll unchanged).");
     if (caps_enabled)
         puts("Caps Lock physical listener enabled (short=Win+Space or caps off; hold 1s=toggle). Waiting for Windows readiness.");
     printf("Command+Tab startup: %s (toggle with Ctrl+Option+Tab).\n",
@@ -1134,12 +950,9 @@ int cb_keyboard_init(int redo_shift_z)
 void cb_keyboard_close(void)
 {
     if (!running) return;
-    if (three_finger_enabled) cb_touch_stop();
-    cb_keyboard_scroll_udp_set(-1, NULL, 0);
+    if (three_finger_enabled || scroll_lines_enabled) cb_touch_stop();
     pthread_mutex_lock(&mutex);
     connected = 0;
-    smooth_peer_ready = 0;
-    scroll_head = scroll_count = 0;
     stopping = 1;
     if (worker_loop) { CFRunLoopStop(worker_loop); CFRunLoopWakeUp(worker_loop); }
     pthread_mutex_unlock(&mutex);
@@ -1155,48 +968,39 @@ void cb_keyboard_connected(int value)
     caps_peer_ready = 0;
     caps_head = caps_count = 0;
     if (!value) {
-        smooth_peer_ready = 0;
-        scroll_head = scroll_count = 0;
         paste_phase = 0;
         navigation_key = 0;
     }
     pthread_mutex_unlock(&mutex);
-    if (!value) cb_keyboard_scroll_udp_set(-1, NULL, 0);
 }
-void cb_keyboard_scroll_ready(int ready)
+/* 由网络主线程调用；前台查询不使用事件线程独占状态。
+ * 短暂丢帧/离手后的惯性保留最后行数 500ms，离开 Moonlight 则立即恢复。
+ */
+unsigned cb_keyboard_scroll_lines(void)
 {
-    pthread_mutex_lock(&mutex);
-    smooth_peer_ready = ready && connected && smooth_scroll_enabled;
-    if (!smooth_peer_ready) scroll_head = scroll_count = 0;
-    pthread_mutex_unlock(&mutex);
-}
-void cb_keyboard_scroll_udp_set(int fd, const unsigned char token[CB_SCROLL_TOKEN_SIZE], int active)
-{
-    pthread_mutex_lock(&udp_mutex);
-    scroll_udp_fd = fd;
-    scroll_udp_active = active && fd >= 0 && token != NULL;
-    if (scroll_udp_active) {
-        memcpy(scroll_udp_token, token, CB_SCROLL_TOKEN_SIZE);
-        scroll_udp_seq = 0;
-    } else {
-        memset(scroll_udp_token, 0, CB_SCROLL_TOKEN_SIZE);
-        scroll_udp_seq = 0;
+    static cb_lines_filter filter;
+    static pid_t previous_pid;
+    static CFAbsoluteTime sampled;
+    pid_t pid = scroll_lines_enabled ? touch_context() : 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (!pid || pid != previous_pid) {
+        memset(&filter, 0, sizeof(filter));
+        sampled = 0;
     }
-    pthread_mutex_unlock(&udp_mutex);
-}
-int cb_keyboard_scroll_take(cb_scroll_event *out)
-{
-    if (!out) return 0;
-    int got = 0;
-    pthread_mutex_lock(&mutex);
-    if (scroll_count > 0) {
-        *out = scroll_queue[scroll_head];
-        scroll_head = (scroll_head + 1u) % CB_SCROLL_QUEUE_CAP;
-        scroll_count--;
-        got = 1;
+    previous_pid = pid;
+    if (!pid) return 0;
+    double speed;
+    if (cb_touch_speed(pid, &speed)) {
+        sampled = now;
+        unsigned before = filter.lines;
+        unsigned lines = cb_lines_update(&filter, speed, (uint64_t)(now * 1000));
+        if (debug_enabled && lines != before)
+            fprintf(stderr, "[trackpad] speed=%.3f height/s -> Windows %u lines (native scroll unchanged)\n", speed, lines);
+        return lines;
     }
-    pthread_mutex_unlock(&mutex);
-    return got;
+    if (sampled && now - sampled < 0.5) return filter.lines;
+    memset(&filter, 0, sizeof(filter));
+    return 0;
 }
 int cb_keyboard_wake_fd(void)
 {
@@ -1212,7 +1016,8 @@ void cb_keyboard_wake_drain(void)
 int cb_keyboard_take_paste(void)
 {
     /* 部分系统的底层输入源需要主 CFRunLoop；无需创建 NSApplication 或抢焦点。 */
-    if (three_finger_enabled) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, false);
+    if (three_finger_enabled || scroll_lines_enabled)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.001, false);
     pthread_mutex_lock(&mutex);
     int take = paste_phase == 1;
     if (take) paste_phase = 2;
